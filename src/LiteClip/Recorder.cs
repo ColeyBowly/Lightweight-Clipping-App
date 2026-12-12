@@ -310,7 +310,10 @@ namespace LiteClip
 
             int br = s.BitrateMbps;
             string enc = s.Codec == VideoCodec.HEVC ? "hevc_nvenc" : "h264_nvenc";
-            a.Append($"-c:v {enc} -preset p4 -tune hq -rc vbr -b:v {br}M -maxrate {br * 3 / 2}M -bufsize {br * 2}M ");
+            string preset = s.Effort == EncoderEffort.Quality ? "p6" : s.Effort == EncoderEffort.Balanced ? "p4" : "p1";
+            // Light: fastest preset, no B-frames, no lookahead. At replay bitrates the quality difference is small.
+            string extra = s.Effort == EncoderEffort.Light ? "-bf 0 -rc-lookahead 0 " : "";
+            a.Append($"-c:v {enc} -preset {preset} -tune hq {extra}-rc vbr -b:v {br}M -maxrate {br * 3 / 2}M -bufsize {br * 2}M ");
             a.Append($"-g {s.Fps} -forced-idr 1 ");
             if (audioMaps.Count > 0) a.Append("-c:a aac -b:a 160k ");
 

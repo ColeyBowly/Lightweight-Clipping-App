@@ -10,6 +10,7 @@ namespace LiteClip
     public enum MicMode { Off, Mixed, SeparateTrack }
     public enum CaptureMethod { Auto, WindowsGraphicsCapture, DesktopDuplication }
     public enum VideoCodec { H264, HEVC }
+    public enum EncoderEffort { Light, Balanced, Quality }
 
     /// <summary>
     /// User settings, stored as simple key=value lines in %APPDATA%\LiteClip\settings.ini.
@@ -22,6 +23,8 @@ namespace LiteClip
         public int OutputHeight = 0;
         public int BitrateMbps = 40;
         public VideoCodec Codec = VideoCodec.H264;
+        /// <summary>How hard NVENC works per frame. Light = fastest preset, lowest encoder load.</summary>
+        public EncoderEffort Effort = EncoderEffort.Light;
         public int MonitorIndex = 0;
         public CaptureMethod Capture = CaptureMethod.Auto;
         public bool CaptureCursor = true;
@@ -106,7 +109,7 @@ namespace LiteClip
         /// <summary>True when the change requires restarting the capture pipeline.</summary>
         public bool PipelineDiffers(Settings o) =>
             ClipSeconds != o.ClipSeconds || Fps != o.Fps || OutputHeight != o.OutputHeight ||
-            BitrateMbps != o.BitrateMbps || Codec != o.Codec || MonitorIndex != o.MonitorIndex ||
+            BitrateMbps != o.BitrateMbps || Codec != o.Codec || Effort != o.Effort || MonitorIndex != o.MonitorIndex ||
             Capture != o.Capture || CaptureCursor != o.CaptureCursor || RecordSystemAudio != o.RecordSystemAudio ||
             Mic != o.Mic || MicDeviceId != o.MicDeviceId;
     }

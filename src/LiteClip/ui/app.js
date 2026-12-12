@@ -455,7 +455,7 @@ $("#btn-save-now").onclick = () => bridge.call("saveClipNow");
 $("#btn-pause").onclick = () => bridge.call("togglePause").then(renderStatus);
 
 /* ----------------------------------------------------------------- settings */
-const S_FIELDS = ["ClipSeconds", "Hotkey", "OutputFolder", "OrganizeByGame", "OutputHeight", "Fps", "BitrateMbps", "Codec", "MonitorIndex", "Capture", "CaptureCursor", "RecordSystemAudio", "Mic", "MicDeviceId", "StartWithWindows", "PlaySoundOnSave"];
+const S_FIELDS = ["ClipSeconds", "Hotkey", "OutputFolder", "OrganizeByGame", "OutputHeight", "Fps", "BitrateMbps", "Codec", "Effort", "MonitorIndex", "Capture", "CaptureCursor", "RecordSystemAudio", "Mic", "MicDeviceId", "StartWithWindows", "PlaySoundOnSave"];
 function fillSettings() {
   const s = state.settings; if (!s) return;
   const mon = $("#s-MonitorIndex"); mon.replaceChildren(...state.init.monitors.map(m => el("option", { value: m.index, text: m.label })));
