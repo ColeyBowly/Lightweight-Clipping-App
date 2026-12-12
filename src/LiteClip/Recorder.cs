@@ -33,7 +33,8 @@ namespace LiteClip
         DateTime _startedAt;
         Timer _restartTimer;
         Timer _confirmTimer;
-        readonly string _bufferDir = Path.Combine(Settings.LocalDir, "buffer");
+        static string BufferRoot => Path.Combine(Settings.LocalDir, "buffer");
+        string _bufferDir = Path.Combine(BufferRoot, "run");
 
         public static string FfmpegPath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ffmpeg.exe");
 
@@ -87,8 +88,10 @@ namespace LiteClip
             }
             try
             {
+                // Fresh folder per capture run, so segments from another process can never get mixed in.
+                CleanBufferRoot();
+                _bufferDir = Path.Combine(BufferRoot, "run" + DateTime.Now.ToString("HHmmssfff"));
                 Directory.CreateDirectory(_bufferDir);
-                foreach (var f in Directory.GetFiles(_bufferDir)) { try { File.Delete(f); } catch { } }
 
                 long skew = ClockSkewMicros();
                 var clock = Stopwatch.StartNew();
@@ -131,6 +134,7 @@ namespace LiteClip
                 p.OutputDataReceived += (s, e) => { };
                 p.Exited += (s, e) => OnExited(p, errTail);
                 p.Start();
+                ChildProcesses.Adopt(p);
                 try { p.PriorityClass = ProcessPriorityClass.AboveNormal; } catch { }
                 p.BeginErrorReadLine();
                 p.BeginOutputReadLine();
@@ -167,6 +171,17 @@ namespace LiteClip
                 SetStatus("Failed to start: " + ex.Message);
                 ScheduleRestart(5000);
             }
+        }
+
+        static void CleanBufferRoot()
+        {
+            try
+            {
+                Directory.CreateDirectory(BufferRoot);
+                foreach (var f in Directory.GetFiles(BufferRoot)) { try { File.Delete(f); } catch { } } // old flat layout
+                foreach (var d in Directory.GetDirectories(BufferRoot)) { try { Directory.Delete(d, true); } catch { } }
+            }
+            catch { }
         }
 
         string DescribeRes() => _settings.OutputHeight > 0 ? _settings.OutputHeight + "p" : "native";
@@ -400,7 +415,15 @@ namespace LiteClip
         }
 
         /// <summary>Saves the last N seconds to an MP4. Returns the output path.</summary>
-        public Task<string> SaveClipAsync(Settings s, string subfolder = null)
+        public sealed class SaveResult { public string Path; public string Warning; }
+
+        static string LastLine(string err)
+        {
+            var lines = (err ?? "").Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+            return lines.Count > 0 ? lines[lines.Count - 1] : "unknown error";
+        }
+
+        public Task<SaveResult> SaveClipAsync(Settings s, string subfolder = null)
         {
             // Snapshot the segment list right now, before the ring overwrites anything.
             List<string> files;
@@ -425,6 +448,7 @@ namespace LiteClip
                 string tmpDir = Path.Combine(Settings.LocalDir, "save");
                 Directory.CreateDirectory(tmpDir);
                 string tmp = Path.Combine(tmpDir, "joined_" + Environment.TickCount + ".ts");
+                string warning = null;
                 try
                 {
                     // Copy the segments out first (MPEG-TS can be byte-concatenated), so ffmpeg's ring
@@ -443,41 +467,35 @@ namespace LiteClip
                     }
 
                     string tag = s.Codec == VideoCodec.HEVC ? "-tag:v hvc1 " : "";
-                    string args = $"-hide_banner -loglevel error -y -sseof -{s.ClipSeconds} -i \"{tmp}\" -map 0 -c copy {tag}-movflags +faststart \"{outPath}\"";
-                    if (!RunFfmpeg(args, out string err))
+                    string trim = $"-sseof -{s.ClipSeconds} ";
+                    // Try the full clip first; if the audio in the buffer is unusable, still save the video.
+                    var attempts = new[]
                     {
-                        Log.Write("Trimmed remux failed (" + err + "), retrying without trim");
-                        args = $"-hide_banner -loglevel error -y -i \"{tmp}\" -map 0 -c copy {tag}-movflags +faststart \"{outPath}\"";
-                        if (!RunFfmpeg(args, out err)) throw new Exception("ffmpeg failed: " + err);
+                        (trim, "-map 0", false),
+                        ("", "-map 0", false),
+                        (trim, "-map 0:v", true),
+                        ("", "-map 0:v", true),
+                    };
+                    string lastErr = null;
+                    bool ok = false, videoOnly = false;
+                    foreach (var (ss, map, vOnly) in attempts)
+                    {
+                        string args = $"-loglevel error {ss}-i \"{tmp}\" {map} -c copy {tag}-movflags +faststart \"{outPath}\"";
+                        if (Ffmpeg.Run(args, out string err, timeoutMs: 120000) && new FileInfo(outPath).Length > 0) { ok = true; videoOnly = vOnly; break; }
+                        Log.Write($"Save attempt failed ({ss}{map}): {err}");
+                        lastErr = err;
+                        try { File.Delete(outPath); } catch { }
                     }
-                    Log.Write("Saved clip " + outPath);
-                    return outPath;
+                    if (!ok) throw new Exception("ffmpeg couldn't write the clip: " + LastLine(lastErr));
+                    if (videoOnly) warning = "Saved without sound: the audio in the replay buffer was unreadable. Details are in the log.";
+                    Log.Write("Saved clip " + outPath + (warning != null ? " (video only)" : ""));
+                    return new SaveResult { Path = outPath, Warning = warning };
                 }
                 finally
                 {
                     try { File.Delete(tmp); } catch { }
                 }
             });
-        }
-
-        static bool RunFfmpeg(string args, out string error)
-        {
-            var psi = new ProcessStartInfo(FfmpegPath, args)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardError = true,
-                RedirectStandardOutput = true,
-            };
-            using (var p = Process.Start(psi))
-            {
-                p.PriorityClass = ProcessPriorityClass.BelowNormal;
-                var errTask = p.StandardError.ReadToEndAsync();
-                p.StandardOutput.ReadToEnd();
-                p.WaitForExit(120000);
-                error = errTask.Result.Trim();
-                return p.HasExited && p.ExitCode == 0;
-            }
         }
 
         public void Dispose()

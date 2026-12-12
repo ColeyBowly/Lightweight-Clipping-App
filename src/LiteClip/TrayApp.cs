@@ -126,13 +126,15 @@ namespace LiteClip
             try
             {
                 string game = _settings.OrganizeByGame ? GameDetect.ForegroundGame() : null;
-                var path = await _recorder.SaveClipAsync(_settings, game);
+                var res = await _recorder.SaveClipAsync(_settings, game);
+                var path = res.Path;
                 ClipSaved?.Invoke(path);
                 if (_settings.PlaySoundOnSave) PlaySavedSound();
                 _tray.BalloonTipClicked -= OnBalloonClicked;
                 _lastClip = path;
                 _tray.BalloonTipClicked += OnBalloonClicked;
-                _tray.ShowBalloonTip(2500, "Clip saved", Path.GetFileName(path), ToolTipIcon.None);
+                if (res.Warning != null) _tray.ShowBalloonTip(5000, "Clip saved without sound", res.Warning, ToolTipIcon.Warning);
+                else _tray.ShowBalloonTip(2500, "Clip saved", Path.GetFileName(path), ToolTipIcon.None);
             }
             catch (Exception ex)
             {

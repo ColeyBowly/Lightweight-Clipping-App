@@ -38,6 +38,7 @@ namespace LiteClip
                     }
                 };
                 p.Start();
+                ChildProcesses.Adopt(p);
                 try { p.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
                 p.BeginErrorReadLine();
                 p.BeginOutputReadLine();
