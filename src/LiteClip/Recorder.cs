@@ -32,6 +32,7 @@ namespace LiteClip
         bool _useDdaFallback;
         DateTime _startedAt;
         Timer _restartTimer;
+        Timer _confirmTimer;
         readonly string _bufferDir = Path.Combine(Settings.LocalDir, "buffer");
 
         public static string FfmpegPath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ffmpeg.exe");
@@ -54,6 +55,7 @@ namespace LiteClip
             {
                 _wantRunning = false;
                 _restartTimer?.Dispose(); _restartTimer = null;
+                _confirmTimer?.Dispose(); _confirmTimer = null;
                 KillProcess();
                 SetStatus("Paused");
             }
@@ -134,7 +136,23 @@ namespace LiteClip
                 _system?.Start(clock);
                 _mic?.Start(clock);
                 _ = clock; // t0 captured above
-                SetStatus($"Recording ({(UseWgc ? "WGC" : "DDA")}, {DescribeRes()} @ {_settings.Fps} fps, NVENC {_settings.Codec})");
+                SetStatus("Starting capture...");
+                // Only report "Recording" once ffmpeg has actually written video to the buffer.
+                var started = p;
+                string recText = $"Recording ({(UseWgc ? "WGC" : "DDA")}, {DescribeRes()} @ {_settings.Fps} fps, NVENC {_settings.Codec})";
+                _confirmTimer?.Dispose();
+                int checks = 0;
+                _confirmTimer = new Timer(_ =>
+                {
+                    lock (_lock)
+                    {
+                        if (_proc != started || started.HasExited) { _confirmTimer?.Dispose(); return; }
+                        bool hasData = false;
+                        try { hasData = new DirectoryInfo(_bufferDir).GetFiles("seg*.ts").Any(f => f.Length > 0); } catch { }
+                        if (hasData) { _confirmTimer?.Dispose(); _quickFailures = 0; SetStatus(recText); }
+                        else if (++checks == 20) SetStatus("Starting capture... (no video yet, see log)");
+                    }
+                }, null, 500, 500);
             }
             catch (Exception ex)
             {
@@ -161,7 +179,7 @@ namespace LiteClip
             foreach (var feed in new[] { _system, _mic })
             {
                 if (feed == null) continue;
-                a.Append($"-thread_queue_size 4096 -f {feed.FfmpegSampleFormat} -ar {feed.Format.SampleRate} -ac {feed.Format.Channels} -i \"{feed.PipePath}\" ");
+                a.Append($"-f {feed.FfmpegSampleFormat} -ar {feed.Format.SampleRate} -ac {feed.Format.Channels} -i \"{feed.PipePath}\" ");
                 if (feed == _system) sysIdx = inputIndex; else micIdx = inputIndex;
                 inputIndex++;
             }
@@ -253,10 +271,13 @@ namespace LiteClip
                 _proc = null;
                 if (!_wantRunning) return;
 
-                bool quick = (DateTime.UtcNow - _startedAt).TotalSeconds < 10;
+                bool quick = (DateTime.UtcNow - _startedAt).TotalSeconds < 10 || !Status.StartsWith("Recording");
                 if (quick) _quickFailures++; else _quickFailures = 0;
 
-                if (quick && _settings.Capture == CaptureMethod.Auto && !_useDdaFallback && _quickFailures >= 2)
+                bool captureError = tail.IndexOf("gfxcapture", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                    tail.IndexOf("Graphics", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                    tail.IndexOf("filter", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (quick && captureError && _settings.Capture == CaptureMethod.Auto && !_useDdaFallback && _quickFailures >= 2)
                 {
                     Log.Write("Windows Graphics Capture keeps failing, falling back to Desktop Duplication.");
                     _useDdaFallback = true;
