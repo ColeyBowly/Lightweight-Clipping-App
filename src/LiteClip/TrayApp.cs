@@ -1,0 +1,262 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Media;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+using NAudio.CoreAudioApi;
+using NAudio.CoreAudioApi.Interfaces;
+
+namespace LiteClip
+{
+    public sealed class TrayApp : ApplicationContext
+    {
+        readonly NotifyIcon _tray;
+        readonly Recorder _recorder = new Recorder();
+        readonly GlobalHotkey _hotkey = new GlobalHotkey();
+        readonly SynchronizationContext _ui;
+        readonly ToolStripMenuItem _statusItem, _pauseItem, _saveItem;
+        readonly Icon _iconRec = MakeIcon(Color.FromArgb(230, 50, 50));
+        readonly Icon _iconIdle = MakeIcon(Color.FromArgb(140, 140, 140));
+        Settings _settings;
+        bool _saving;
+        bool _paused;
+        DeviceWatcher _deviceWatcher;
+        System.Windows.Forms.Timer _deviceDebounce;
+
+        public TrayApp()
+        {
+            _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+            _settings = Settings.Load();
+            if (!File.Exists(Settings.FilePath)) { try { _settings.Save(); } catch { } }
+
+            var menu = new ContextMenuStrip();
+            _statusItem = new ToolStripMenuItem("Starting...") { Enabled = false };
+            _saveItem = new ToolStripMenuItem("Save clip now", null, (s, e) => SaveClip());
+            _pauseItem = new ToolStripMenuItem("Pause recording", null, (s, e) => TogglePause());
+            menu.Items.Add(_statusItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(_saveItem);
+            menu.Items.Add(new ToolStripMenuItem("Open clips folder", null, (s, e) => OpenFolder()));
+            menu.Items.Add(_pauseItem);
+            menu.Items.Add(new ToolStripMenuItem("Settings...", null, (s, e) => ShowSettings()));
+            menu.Items.Add(new ToolStripMenuItem("Open log", null, (s, e) => { try { Process.Start(Log.FilePath); } catch { } }));
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(new ToolStripMenuItem("Exit", null, (s, e) => ExitThread()));
+
+            _tray = new NotifyIcon { Icon = _iconIdle, Text = "LiteClip", ContextMenuStrip = menu, Visible = true };
+            _tray.DoubleClick += (s, e) => OpenFolder();
+
+            _hotkey.Pressed += SaveClip;
+            ApplyHotkey(showError: true);
+            ApplyStartup();
+
+            _recorder.StatusChanged += st => _ui.Post(_ => UpdateStatus(st), null);
+            _recorder.Start(_settings);
+
+            _deviceDebounce = new System.Windows.Forms.Timer { Interval = 2000 };
+            _deviceDebounce.Tick += (s, e) =>
+            {
+                _deviceDebounce.Stop();
+                if (!_paused) { Log.Write("Default audio device changed, restarting capture"); _recorder.Restart(_settings); }
+            };
+            try
+            {
+                _deviceWatcher = new DeviceWatcher(() => _ui.Post(_ => { _deviceDebounce.Stop(); _deviceDebounce.Start(); }, null));
+            }
+            catch (Exception ex) { Log.Write("Device watcher failed: " + ex.Message); }
+
+            _tray.ShowBalloonTip(3000, "LiteClip is running",
+                $"Press {_settings.Hotkey} to save the last {_settings.ClipSeconds} seconds.", ToolTipIcon.Info);
+        }
+
+        void UpdateStatus(string st)
+        {
+            _statusItem.Text = st.Length > 60 ? st.Substring(0, 60) + "..." : st;
+            bool rec = st.StartsWith("Recording");
+            _tray.Icon = rec ? _iconRec : _iconIdle;
+            var tip = "LiteClip - " + (rec ? $"recording ({_settings.Hotkey} saves {_settings.ClipSeconds}s)" : st);
+            _tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
+        }
+
+        void ApplyHotkey(bool showError)
+        {
+            if (!_hotkey.Register(_settings.Hotkey) && showError)
+                _tray.ShowBalloonTip(5000, "LiteClip", $"Couldn't register hotkey {_settings.Hotkey}. Another app may be using it. Pick another in Settings.", ToolTipIcon.Warning);
+        }
+
+        void ApplyStartup()
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
+                {
+                    if (key == null) return;
+                    if (_settings.StartWithWindows) key.SetValue("LiteClip", "\"" + Application.ExecutablePath + "\"");
+                    else if (key.GetValue("LiteClip") != null) key.DeleteValue("LiteClip", false);
+                }
+            }
+            catch (Exception ex) { Log.Write("Startup registry: " + ex.Message); }
+        }
+
+        async void SaveClip()
+        {
+            if (_saving) return;
+            if (!_recorder.IsRunning && !_paused)
+            {
+                _tray.ShowBalloonTip(3000, "LiteClip", "Not recording right now: " + _recorder.Status, ToolTipIcon.Warning);
+                return;
+            }
+            _saving = true;
+            try
+            {
+                var path = await _recorder.SaveClipAsync(_settings);
+                if (_settings.PlaySoundOnSave) PlaySavedSound();
+                _tray.BalloonTipClicked -= OnBalloonClicked;
+                _lastClip = path;
+                _tray.BalloonTipClicked += OnBalloonClicked;
+                _tray.ShowBalloonTip(2500, "Clip saved", Path.GetFileName(path), ToolTipIcon.None);
+            }
+            catch (Exception ex)
+            {
+                Log.Write("Save failed: " + ex);
+                SystemSounds.Hand.Play();
+                _tray.ShowBalloonTip(4000, "Couldn't save clip", ex.Message, ToolTipIcon.Error);
+            }
+            finally { _saving = false; }
+        }
+
+        string _lastClip;
+        void OnBalloonClicked(object s, EventArgs e)
+        {
+            if (_lastClip != null && File.Exists(_lastClip))
+                try { Process.Start("explorer.exe", "/select,\"" + _lastClip + "\""); } catch { }
+        }
+
+        static void PlaySavedSound()
+        {
+            // Two quick rising tones, generated so we don't ship a sound file.
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    using (var ms = new MemoryStream())
+                    {
+                        WriteTone(ms, new[] { (880.0, 0.07), (1320.0, 0.09) });
+                        ms.Position = 0;
+                        using (var p = new SoundPlayer(ms)) p.PlaySync();
+                    }
+                }
+                catch { }
+            });
+        }
+
+        static void WriteTone(Stream s, (double freq, double sec)[] tones)
+        {
+            const int rate = 44100;
+            int total = 0; foreach (var t in tones) total += (int)(rate * t.sec);
+            var w = new BinaryWriter(s);
+            w.Write(new[] { 'R', 'I', 'F', 'F' }); w.Write(36 + total * 2);
+            w.Write(new[] { 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ' }); w.Write(16); w.Write((short)1); w.Write((short)1);
+            w.Write(rate); w.Write(rate * 2); w.Write((short)2); w.Write((short)16);
+            w.Write(new[] { 'd', 'a', 't', 'a' }); w.Write(total * 2);
+            foreach (var t in tones)
+            {
+                int n = (int)(rate * t.sec);
+                for (int i = 0; i < n; i++)
+                {
+                    double env = Math.Min(1.0, Math.Min(i, n - i) / (rate * 0.01));
+                    w.Write((short)(Math.Sin(2 * Math.PI * t.freq * i / rate) * 9000 * env));
+                }
+            }
+            w.Flush();
+        }
+
+        void TogglePause()
+        {
+            _paused = !_paused;
+            if (_paused) { _recorder.Stop(); _pauseItem.Text = "Resume recording"; }
+            else { _recorder.Start(_settings); _pauseItem.Text = "Pause recording"; }
+        }
+
+        void OpenFolder()
+        {
+            try
+            {
+                Directory.CreateDirectory(_settings.OutputFolder);
+                Process.Start("explorer.exe", "\"" + _settings.OutputFolder + "\"");
+            }
+            catch { }
+        }
+
+        SettingsForm _openSettings;
+        void ShowSettings()
+        {
+            if (_openSettings != null) { _openSettings.Activate(); return; }
+            using (var f = new SettingsForm(_settings))
+            {
+                _openSettings = f;
+                var r = f.ShowDialog();
+                _openSettings = null;
+                if (r != DialogResult.OK || f.Result == null) return;
+                var old = _settings;
+                _settings = f.Result;
+                try { _settings.Save(); } catch (Exception ex) { Log.Write("Save settings: " + ex.Message); }
+                if (old.Hotkey != _settings.Hotkey) ApplyHotkey(showError: true);
+                ApplyStartup();
+                if (old.PipelineDiffers(_settings) && !_paused) _recorder.Restart(_settings);
+            }
+        }
+
+        protected override void ExitThreadCore()
+        {
+            try { _deviceWatcher?.Dispose(); } catch { }
+            _hotkey.Dispose();
+            _recorder.Dispose();
+            _tray.Visible = false;
+            _tray.Dispose();
+            base.ExitThreadCore();
+        }
+
+        [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
+
+        public static Icon MakeIcon(Color dot)
+        {
+            using (var bmp = new Bitmap(32, 32))
+            {
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.Clear(Color.Transparent);
+                    using (var pen = new Pen(Color.White, 3)) g.DrawEllipse(pen, 2, 2, 27, 27);
+                    using (var b = new SolidBrush(dot)) g.FillEllipse(b, 8, 8, 16, 16);
+                }
+                var h = bmp.GetHicon();
+                var icon = (Icon)Icon.FromHandle(h).Clone();
+                DestroyIcon(h);
+                return icon;
+            }
+        }
+
+        /// <summary>Fires when the default playback or recording device changes (e.g. headset plugged in).</summary>
+        sealed class DeviceWatcher : IMMNotificationClient, IDisposable
+        {
+            readonly MMDeviceEnumerator _en = new MMDeviceEnumerator();
+            readonly Action _changed;
+            public DeviceWatcher(Action changed) { _changed = changed; _en.RegisterEndpointNotificationCallback(this); }
+            public void OnDefaultDeviceChanged(DataFlow flow, Role role, string id)
+            {
+                if (role == Role.Multimedia || role == Role.Console) _changed();
+            }
+            public void OnDeviceStateChanged(string id, DeviceState s) { }
+            public void OnDeviceAdded(string id) { }
+            public void OnDeviceRemoved(string id) { }
+            public void OnPropertyValueChanged(string id, PropertyKey key) { }
+            public void Dispose() { try { _en.UnregisterEndpointNotificationCallback(this); } catch { } _en.Dispose(); }
+        }
+    }
+}

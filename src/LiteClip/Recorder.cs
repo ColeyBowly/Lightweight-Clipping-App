@@ -1,0 +1,404 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace LiteClip
+{
+    /// <summary>
+    /// Runs the always-on replay buffer: one ffmpeg process that captures the screen on the GPU
+    /// (Windows Graphics Capture or Desktop Duplication), encodes with NVENC, and writes a ring of
+    /// short MPEG-TS segments to disk. Saving a clip stitches the newest segments into an MP4.
+    /// </summary>
+    public sealed class Recorder : IDisposable
+    {
+        public const double SegmentSeconds = 2.0;
+
+        public event Action<string> StatusChanged;
+        public bool IsRunning => _proc != null && !_proc.HasExited;
+        public string Status { get; private set; } = "Stopped";
+
+        readonly object _lock = new object();
+        Settings _settings;
+        Process _proc;
+        AudioFeed _system, _mic;
+        bool _wantRunning;
+        int _quickFailures;
+        bool _useDdaFallback;
+        DateTime _startedAt;
+        Timer _restartTimer;
+        readonly string _bufferDir = Path.Combine(Settings.LocalDir, "buffer");
+
+        public static string FfmpegPath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ffmpeg.exe");
+
+        public void Start(Settings s)
+        {
+            lock (_lock)
+            {
+                _settings = s.Clone();
+                _wantRunning = true;
+                _quickFailures = 0;
+                _useDdaFallback = false;
+                StartProcess();
+            }
+        }
+
+        public void Stop()
+        {
+            lock (_lock)
+            {
+                _wantRunning = false;
+                _restartTimer?.Dispose(); _restartTimer = null;
+                KillProcess();
+                SetStatus("Paused");
+            }
+        }
+
+        public void Restart(Settings s)
+        {
+            lock (_lock) { KillProcess(); }
+            Start(s);
+        }
+
+        void SetStatus(string s)
+        {
+            Status = s;
+            Log.Write("Status: " + s);
+            try { StatusChanged?.Invoke(s); } catch { }
+        }
+
+        bool UseWgc => _settings.Capture == CaptureMethod.WindowsGraphicsCapture ||
+                       (_settings.Capture == CaptureMethod.Auto && !_useDdaFallback);
+
+        void StartProcess()
+        {
+            if (!File.Exists(FfmpegPath))
+            {
+                SetStatus("ffmpeg.exe is missing next to LiteClip.exe");
+                return;
+            }
+            try
+            {
+                Directory.CreateDirectory(_bufferDir);
+                foreach (var f in Directory.GetFiles(_bufferDir)) { try { File.Delete(f); } catch { } }
+
+                var clock = Stopwatch.StartNew();
+                long t0Micros = UnixMicrosNow(); // same clock ffmpeg's RTCTIME uses
+                // Small correction: RTCTIME at t0 should equal pipe sample 0.
+                _system = null; _mic = null;
+                if (_settings.RecordSystemAudio)
+                {
+                    try { _system = new AudioFeed("system", true, null); _system.Open(); }
+                    catch (Exception ex) { Log.Write("System audio unavailable: " + ex.Message); _system?.Dispose(); _system = null; }
+                }
+                if (_settings.Mic != MicMode.Off)
+                {
+                    try { _mic = new AudioFeed("mic", false, _settings.MicDeviceId); _mic.Open(); }
+                    catch (Exception ex) { Log.Write("Microphone unavailable: " + ex.Message); _mic?.Dispose(); _mic = null; }
+                }
+
+                string args = BuildArgs(t0Micros);
+                Log.Write("ffmpeg " + args);
+
+                var psi = new ProcessStartInfo(FfmpegPath, args)
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardInput = true,
+                    RedirectStandardError = true,
+                    RedirectStandardOutput = true,
+                    WorkingDirectory = _bufferDir,
+                };
+                var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
+                var errTail = new Queue<string>();
+                p.ErrorDataReceived += (s, e) =>
+                {
+                    if (e.Data == null) return;
+                    Log.Write("[ffmpeg] " + e.Data);
+                    lock (errTail) { errTail.Enqueue(e.Data); while (errTail.Count > 20) errTail.Dequeue(); }
+                };
+                p.OutputDataReceived += (s, e) => { };
+                p.Exited += (s, e) => OnExited(p, errTail);
+                p.Start();
+                try { p.PriorityClass = ProcessPriorityClass.AboveNormal; } catch { }
+                p.BeginErrorReadLine();
+                p.BeginOutputReadLine();
+                _proc = p;
+                _startedAt = DateTime.UtcNow;
+
+                _system?.Start(clock);
+                _mic?.Start(clock);
+                _ = clock; // t0 captured above
+                SetStatus($"Recording ({(UseWgc ? "WGC" : "DDA")}, {DescribeRes()} @ {_settings.Fps} fps, NVENC {_settings.Codec})");
+            }
+            catch (Exception ex)
+            {
+                Log.Write("Failed to start recorder: " + ex);
+                SetStatus("Failed to start: " + ex.Message);
+                ScheduleRestart(5000);
+            }
+        }
+
+        string DescribeRes() => _settings.OutputHeight > 0 ? _settings.OutputHeight + "p" : "native";
+
+        static long UnixMicrosNow() =>
+            (DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).Ticks / 10;
+
+        string BuildArgs(long t0)
+        {
+            var s = _settings;
+            var inv = CultureInfo.InvariantCulture;
+            var a = new StringBuilder();
+            a.Append("-hide_banner -loglevel warning -y ");
+
+            int inputIndex = 0;
+            int sysIdx = -1, micIdx = -1;
+            foreach (var feed in new[] { _system, _mic })
+            {
+                if (feed == null) continue;
+                a.Append($"-thread_queue_size 4096 -f {feed.FfmpegSampleFormat} -ar {feed.Format.SampleRate} -ac {feed.Format.Channels} -i \"{feed.PipePath}\" ");
+                if (feed == _system) sysIdx = inputIndex; else micIdx = inputIndex;
+                inputIndex++;
+            }
+
+            // ---- video graph (stays on the GPU end to end) ----
+            string src;
+            if (UseWgc)
+            {
+                src = $"gfxcapture=monitor_idx={s.MonitorIndex}:max_framerate={s.Fps}:capture_cursor={(s.CaptureCursor ? 1 : 0)}";
+                var size = TargetSize();
+                if (size.HasValue) src += $":width={size.Value.w}:height={size.Value.h}:resize_mode=scale_aspect";
+            }
+            else
+            {
+                // Desktop Duplication has no GPU scaler in ffmpeg, so it always records at native resolution.
+                src = $"ddagrab=output_idx={s.MonitorIndex}:framerate={s.Fps}:draw_mouse={(s.CaptureCursor ? 1 : 0)}";
+            }
+            // Stamp frames with wall-clock time relative to t0 so they line up with the audio pipes,
+            // then resample to constant frame rate.
+            var graph = new List<string>
+            {
+                $"{src},settb=1/1000000,setpts=RTCTIME-{t0},fps={s.Fps}[v]"
+            };
+
+            string aSys = null, aMic = null;
+            if (sysIdx >= 0)
+            {
+                graph.Add($"[{sysIdx}:a]asetpts=N/SR/TB,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[asys]");
+                aSys = "[asys]";
+            }
+            if (micIdx >= 0)
+            {
+                graph.Add($"[{micIdx}:a]asetpts=N/SR/TB,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[amic]");
+                aMic = "[amic]";
+            }
+            var audioMaps = new List<string>();
+            if (aSys != null && aMic != null && s.Mic == MicMode.Mixed)
+            {
+                graph.Add($"{aSys}{aMic}amix=inputs=2:duration=longest:normalize=0[amix]");
+                audioMaps.Add("[amix]");
+            }
+            else
+            {
+                if (aSys != null) audioMaps.Add(aSys);
+                if (aMic != null) audioMaps.Add(aMic);
+            }
+
+            a.Append("-filter_complex \"").Append(string.Join(";", graph)).Append("\" ");
+            a.Append("-map \"[v]\" ");
+            foreach (var m in audioMaps) a.Append($"-map \"{m}\" ");
+
+            int br = s.BitrateMbps;
+            string enc = s.Codec == VideoCodec.HEVC ? "hevc_nvenc" : "h264_nvenc";
+            a.Append($"-c:v {enc} -preset p4 -tune hq -rc vbr -b:v {br}M -maxrate {br * 3 / 2}M -bufsize {br * 2}M ");
+            a.Append($"-g {s.Fps} -forced-idr 1 ");
+            if (audioMaps.Count > 0) a.Append("-c:a aac -b:a 160k ");
+
+            int wrap = (int)Math.Ceiling(s.ClipSeconds / SegmentSeconds) + 4;
+            a.Append($"-f segment -segment_time {SegmentSeconds.ToString(inv)} -segment_wrap {wrap} -segment_format mpegts -reset_timestamps 0 ");
+            a.Append($"\"{Path.Combine(_bufferDir, "seg%04d.ts")}\"");
+            return a.ToString();
+        }
+
+        (int w, int h)? TargetSize()
+        {
+            if (_settings.OutputHeight <= 0) return null;
+            try
+            {
+                var screens = System.Windows.Forms.Screen.AllScreens;
+                var scr = _settings.MonitorIndex < screens.Length ? screens[_settings.MonitorIndex] : System.Windows.Forms.Screen.PrimaryScreen;
+                int nh = scr.Bounds.Height, nw = scr.Bounds.Width;
+                if (_settings.OutputHeight >= nh) return null; // never upscale
+                int h = _settings.OutputHeight / 2 * 2;
+                int w = (int)Math.Round(h * (double)nw / nh / 2.0) * 2;
+                return (w, h);
+            }
+            catch { return null; }
+        }
+
+        void OnExited(Process p, Queue<string> errTail)
+        {
+            lock (_lock)
+            {
+                if (p != _proc) return; // a process we already replaced
+                int code = -1; try { code = p.ExitCode; } catch { }
+                string tail; lock (errTail) tail = string.Join(" | ", errTail);
+                Log.Write($"ffmpeg exited with code {code}: {tail}");
+                DisposeFeeds();
+                _proc = null;
+                if (!_wantRunning) return;
+
+                bool quick = (DateTime.UtcNow - _startedAt).TotalSeconds < 10;
+                if (quick) _quickFailures++; else _quickFailures = 0;
+
+                if (quick && _settings.Capture == CaptureMethod.Auto && !_useDdaFallback && _quickFailures >= 2)
+                {
+                    Log.Write("Windows Graphics Capture keeps failing, falling back to Desktop Duplication.");
+                    _useDdaFallback = true;
+                    _quickFailures = 0;
+                }
+                string reason = ShortError(tail);
+                SetStatus("Capture stopped" + (reason != null ? ": " + reason : "") + ". Retrying...");
+                ScheduleRestart(_quickFailures > 3 ? 15000 : 3000);
+            }
+        }
+
+        static string ShortError(string tail)
+        {
+            if (string.IsNullOrEmpty(tail)) return null;
+            if (tail.IndexOf("nvenc", StringComparison.OrdinalIgnoreCase) >= 0) return "NVENC error (see log)";
+            var parts = tail.Split('|');
+            var last = parts[parts.Length - 1].Trim();
+            return last.Length > 80 ? last.Substring(0, 80) + "..." : last;
+        }
+
+        void ScheduleRestart(int ms)
+        {
+            _restartTimer?.Dispose();
+            _restartTimer = new Timer(_ =>
+            {
+                lock (_lock)
+                {
+                    if (!_wantRunning || IsRunning) return;
+                    StartProcess();
+                }
+            }, null, ms, Timeout.Infinite);
+        }
+
+        void KillProcess()
+        {
+            var p = _proc;
+            _proc = null;
+            if (p != null)
+            {
+                try
+                {
+                    if (!p.HasExited)
+                    {
+                        try { p.StandardInput.Write("q"); p.StandardInput.Flush(); } catch { }
+                        if (!p.WaitForExit(1500)) p.Kill();
+                    }
+                }
+                catch { }
+                try { p.Dispose(); } catch { }
+            }
+            DisposeFeeds();
+        }
+
+        void DisposeFeeds()
+        {
+            _system?.Dispose(); _system = null;
+            _mic?.Dispose(); _mic = null;
+        }
+
+        /// <summary>Saves the last N seconds to an MP4. Returns the output path.</summary>
+        public Task<string> SaveClipAsync(Settings s)
+        {
+            // Snapshot the segment list right now, before the ring overwrites anything.
+            List<string> files;
+            lock (_lock)
+            {
+                if (!Directory.Exists(_bufferDir)) throw new InvalidOperationException("Nothing recorded yet.");
+                files = new DirectoryInfo(_bufferDir).GetFiles("seg*.ts")
+                    .Where(f => f.Length > 0)
+                    .OrderBy(f => f.LastWriteTimeUtc)
+                    .Select(f => f.FullName).ToList();
+            }
+            if (files.Count == 0) throw new InvalidOperationException("Nothing recorded yet.");
+
+            int need = (int)Math.Ceiling(s.ClipSeconds / SegmentSeconds) + 1;
+            if (files.Count > need) files = files.Skip(files.Count - need).ToList();
+
+            return Task.Run(() =>
+            {
+                Directory.CreateDirectory(s.OutputFolder);
+                string outPath = Path.Combine(s.OutputFolder, "Clip_" + DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss") + ".mp4");
+                string tmpDir = Path.Combine(Settings.LocalDir, "save");
+                Directory.CreateDirectory(tmpDir);
+                string tmp = Path.Combine(tmpDir, "joined_" + Environment.TickCount + ".ts");
+                try
+                {
+                    // Copy the segments out first (MPEG-TS can be byte-concatenated), so ffmpeg's ring
+                    // buffer can keep overwriting while we remux.
+                    using (var dst = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20))
+                    {
+                        foreach (var f in files)
+                        {
+                            try
+                            {
+                                using (var src = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 20))
+                                    src.CopyTo(dst);
+                            }
+                            catch (Exception ex) { Log.Write("Skipping segment " + f + ": " + ex.Message); }
+                        }
+                    }
+
+                    string tag = s.Codec == VideoCodec.HEVC ? "-tag:v hvc1 " : "";
+                    string args = $"-hide_banner -loglevel error -y -sseof -{s.ClipSeconds} -i \"{tmp}\" -map 0 -c copy {tag}-movflags +faststart \"{outPath}\"";
+                    if (!RunFfmpeg(args, out string err))
+                    {
+                        Log.Write("Trimmed remux failed (" + err + "), retrying without trim");
+                        args = $"-hide_banner -loglevel error -y -i \"{tmp}\" -map 0 -c copy {tag}-movflags +faststart \"{outPath}\"";
+                        if (!RunFfmpeg(args, out err)) throw new Exception("ffmpeg failed: " + err);
+                    }
+                    Log.Write("Saved clip " + outPath);
+                    return outPath;
+                }
+                finally
+                {
+                    try { File.Delete(tmp); } catch { }
+                }
+            });
+        }
+
+        static bool RunFfmpeg(string args, out string error)
+        {
+            var psi = new ProcessStartInfo(FfmpegPath, args)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardError = true,
+                RedirectStandardOutput = true,
+            };
+            using (var p = Process.Start(psi))
+            {
+                p.PriorityClass = ProcessPriorityClass.BelowNormal;
+                var errTask = p.StandardError.ReadToEndAsync();
+                p.StandardOutput.ReadToEnd();
+                p.WaitForExit(120000);
+                error = errTask.Result.Trim();
+                return p.HasExited && p.ExitCode == 0;
+            }
+        }
+
+        public void Dispose()
+        {
+            Stop();
+        }
+    }
+}
