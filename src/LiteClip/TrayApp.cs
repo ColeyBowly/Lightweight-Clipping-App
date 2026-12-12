@@ -13,7 +13,7 @@ using NAudio.CoreAudioApi.Interfaces;
 
 namespace LiteClip
 {
-    public sealed class TrayApp : ApplicationContext
+    public sealed class TrayApp : ApplicationContext, IAppHost
     {
         readonly NotifyIcon _tray;
         readonly Recorder _recorder = new Recorder();
@@ -26,9 +26,16 @@ namespace LiteClip
         bool _saving;
         bool _paused;
         DeviceWatcher _deviceWatcher;
+        MainWindow _window;
+
+        public Settings Settings => _settings;
+        public string Status => _recorder.Status;
+        public bool Paused => _paused;
+        public event Action<string> StatusChanged;
+        public event Action<string> ClipSaved;
         System.Windows.Forms.Timer _deviceDebounce;
 
-        public TrayApp()
+        public TrayApp(bool startInTray)
         {
             _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
             _settings = Settings.Load();
@@ -38,24 +45,25 @@ namespace LiteClip
             _statusItem = new ToolStripMenuItem("Starting...") { Enabled = false };
             _saveItem = new ToolStripMenuItem("Save clip now", null, (s, e) => SaveClip());
             _pauseItem = new ToolStripMenuItem("Pause recording", null, (s, e) => TogglePause());
+            menu.Items.Add(new ToolStripMenuItem("Open LiteClip", null, (s, e) => ShowWindow("library")) { Font = new Font(menu.Font, FontStyle.Bold) });
             menu.Items.Add(_statusItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(_saveItem);
             menu.Items.Add(new ToolStripMenuItem("Open clips folder", null, (s, e) => OpenFolder()));
             menu.Items.Add(_pauseItem);
-            menu.Items.Add(new ToolStripMenuItem("Settings...", null, (s, e) => ShowSettings()));
+            menu.Items.Add(new ToolStripMenuItem("Settings", null, (s, e) => ShowWindow("settings")));
             menu.Items.Add(new ToolStripMenuItem("Open log", null, (s, e) => { try { Process.Start(Log.FilePath); } catch { } }));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem("Exit", null, (s, e) => ExitThread()));
 
             _tray = new NotifyIcon { Icon = _iconIdle, Text = "LiteClip", ContextMenuStrip = menu, Visible = true };
-            _tray.DoubleClick += (s, e) => OpenFolder();
+            _tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowWindow("library"); };
 
             _hotkey.Pressed += SaveClip;
             ApplyHotkey(showError: true);
             ApplyStartup();
 
-            _recorder.StatusChanged += st => _ui.Post(_ => UpdateStatus(st), null);
+            _recorder.StatusChanged += st => _ui.Post(_ => { UpdateStatus(st); StatusChanged?.Invoke(st); }, null);
             _recorder.Start(_settings);
 
             _deviceDebounce = new System.Windows.Forms.Timer { Interval = 2000 };
@@ -70,8 +78,11 @@ namespace LiteClip
             }
             catch (Exception ex) { Log.Write("Device watcher failed: " + ex.Message); }
 
-            _tray.ShowBalloonTip(3000, "LiteClip is running",
-                $"Press {_settings.Hotkey} to save the last {_settings.ClipSeconds} seconds.", ToolTipIcon.Info);
+            if (startInTray)
+                _tray.ShowBalloonTip(3000, "LiteClip is running",
+                    $"Press {_settings.Hotkey} to save the last {_settings.ClipSeconds} seconds.", ToolTipIcon.Info);
+            else
+                _ui.Post(_ => ShowWindow("library"), null);
         }
 
         void UpdateStatus(string st)
@@ -96,7 +107,7 @@ namespace LiteClip
                 using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
                 {
                     if (key == null) return;
-                    if (_settings.StartWithWindows) key.SetValue("LiteClip", "\"" + Application.ExecutablePath + "\"");
+                    if (_settings.StartWithWindows) key.SetValue("LiteClip", "\"" + Application.ExecutablePath + "\" --tray");
                     else if (key.GetValue("LiteClip") != null) key.DeleteValue("LiteClip", false);
                 }
             }
@@ -114,7 +125,9 @@ namespace LiteClip
             _saving = true;
             try
             {
-                var path = await _recorder.SaveClipAsync(_settings);
+                string game = _settings.OrganizeByGame ? GameDetect.ForegroundGame() : null;
+                var path = await _recorder.SaveClipAsync(_settings, game);
+                ClipSaved?.Invoke(path);
                 if (_settings.PlaySoundOnSave) PlaySavedSound();
                 _tray.BalloonTipClicked -= OnBalloonClicked;
                 _lastClip = path;
@@ -181,6 +194,7 @@ namespace LiteClip
             _paused = !_paused;
             if (_paused) { _recorder.Stop(); _pauseItem.Text = "Resume recording"; }
             else { _recorder.Start(_settings); _pauseItem.Text = "Pause recording"; }
+            StatusChanged?.Invoke(_recorder.Status);
         }
 
         void OpenFolder()
@@ -193,27 +207,52 @@ namespace LiteClip
             catch { }
         }
 
-        SettingsForm _openSettings;
-        void ShowSettings()
+        public void ShowWindow(string page)
         {
-            if (_openSettings != null) { _openSettings.Activate(); return; }
-            using (var f = new SettingsForm(_settings))
+            if (_window == null || _window.IsDisposed)
             {
-                _openSettings = f;
-                var r = f.ShowDialog();
-                _openSettings = null;
-                if (r != DialogResult.OK || f.Result == null) return;
-                var old = _settings;
-                _settings = f.Result;
-                try { _settings.Save(); } catch (Exception ex) { Log.Write("Save settings: " + ex.Message); }
-                if (old.Hotkey != _settings.Hotkey) ApplyHotkey(showError: true);
-                ApplyStartup();
-                if (old.PipelineDiffers(_settings) && !_paused) _recorder.Restart(_settings);
+                _window = new MainWindow(this, page);
+                _window.FormClosed += (s, e) =>
+                {
+                    _window.Dispose();
+                    _window = null;
+                    // Give the memory back right away; the browser engine is gone now.
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, (IntPtr)(-1), (IntPtr)(-1));
+                };
+                _window.Show();
             }
+            else
+            {
+                _window.ShowPage(page);
+                if (_window.WindowState == FormWindowState.Minimized) _window.WindowState = FormWindowState.Normal;
+            }
+            _window.Activate();
+            _window.BringToFront();
         }
+
+        [DllImport("kernel32.dll")] static extern bool SetProcessWorkingSetSize(IntPtr proc, IntPtr min, IntPtr max);
+
+        public void ApplySettings(Settings s)
+        {
+            var old = _settings;
+            _settings = s;
+            try { _settings.Save(); } catch (Exception ex) { Log.Write("Save settings: " + ex.Message); }
+            if (old.Hotkey != _settings.Hotkey) ApplyHotkey(showError: true);
+            ApplyStartup();
+            if (old.PipelineDiffers(_settings) && !_paused) _recorder.Restart(_settings);
+            UpdateStatus(_recorder.Status);
+            StatusChanged?.Invoke(_recorder.Status);
+        }
+
+        public void SaveClipNow() => SaveClip();
+
+        void IAppHost.TogglePause() => TogglePause();
 
         protected override void ExitThreadCore()
         {
+            try { _window?.Close(); } catch { }
             try { _deviceWatcher?.Dispose(); } catch { }
             _hotkey.Dispose();
             _recorder.Dispose();

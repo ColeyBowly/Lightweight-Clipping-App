@@ -1,22 +1,32 @@
 # LiteClip
 
-A tiny instant-replay clipper for Windows 11. It sits in the tray, keeps the last minute (or however long you want) of your screen and audio, and saves it as an MP4 when you press a hotkey. Nothing else: no overlay, no uploads, no social feed, no in-app editor.
+A light instant-replay clipper for Windows 11. It sits in the tray, keeps the last minute (or however long you want) of your screen and audio, and saves it as an MP4 when you press a hotkey. Open the window to browse, play, trim and share your clips. There's no overlay, no uploading and no social feed.
 
 ## Why it's light
 
 - **Capture stays on the GPU.** The screen is grabbed with Windows Graphics Capture (or Desktop Duplication as a fallback) straight into GPU memory.
 - **Encoding uses NVENC**, the dedicated video-encoder chip on NVIDIA cards. It's separate from the 3D cores your games use, so the game barely notices.
 - **No overlay or preview rendering.** Those are what usually eat GPU time in apps like Medal.
+- **The window only exists while it's open.** The clip library runs in WebView2, the Edge engine built into Windows 11. Closing the window destroys it completely, so it uses no memory or GPU while you play. Recording keeps going in the tray.
 - **The app itself is a ~50 KB .NET Framework exe** (built into Windows 11, nothing to install). Recording runs in one `ffmpeg.exe` process.
 - **The replay buffer is on disk** as small 2-second chunks that get overwritten in a loop, so RAM use stays low no matter how long the clips are.
 
 ## Using it
 
-1. Run `LiteClip.exe`. A red dot appears in the system tray, which means it's recording.
+1. Run `LiteClip.exe`. The clip library opens, and a red dot in the system tray shows it's recording.
 2. Press **Alt+F10** to save the last 60 seconds. You'll hear a short chime.
-3. Clips go to `Videos\Clips`. Double-click the tray icon to open that folder.
+3. Clips go to `Videos\Clips\<game name>`. Click the tray dot to open the library.
 
-Right-click the tray icon for **Settings**, where you can change:
+### The library window
+
+- **Library**: thumbnails grouped by day, with a folder per game in the sidebar, plus favorites, search and sort. Hover a clip to preview it.
+- **Player**: click a clip. Space plays or pauses, the arrow keys jump 5 s, `,` and `.` step one frame, and F favorites the clip.
+- **Trim**: drag the amber handles on the timeline under the video (or press I and O), then **Save trimmed copy**. The fast cut is instant. Tick *Frame-exact* to re-encode on NVENC instead.
+- **Share**: drag the clip straight into Discord, use **Copy file** and paste it, or **Shrink to 10 MB / 50 MB** to fit Discord's upload limits.
+- **Audio**: if the mic is on its own track, Game and Mic sliders let you balance them, and **Save with this mix** bakes it into the file.
+- **File**: rename by clicking the title, move a clip to another game, show it in Explorer, or delete it (it goes to the Recycle Bin).
+
+In **Settings** you can change:
 
 | Setting | Default |
 |---|---|
@@ -29,7 +39,8 @@ Right-click the tray icon for **Settings**, where you can change:
 | Monitor | Primary |
 | Game/desktop audio | On |
 | Microphone | Mixed into game audio (or off, or a separate track) |
-| Start with Windows | Off |
+| Folder per game | On |
+| Start with Windows | Off (starts quietly in the tray when on) |
 
 Settings live in `%APPDATA%\LiteClip\settings.ini`. The log is at `%LOCALAPPDATA%\LiteClip\liteclip.log` (tray menu > Open log).
 
@@ -37,6 +48,7 @@ Settings live in `%APPDATA%\LiteClip\settings.ini`. The log is at `%LOCALAPPDATA
 
 - Windows 10 1903+ / Windows 11
 - An NVIDIA GPU with NVENC (GTX 900 series or newer) and a recent driver
+- Microsoft Edge WebView2 Runtime (comes with Windows 11)
 - `ffmpeg.exe` next to `LiteClip.exe` (`scripts/package.ps1` downloads it). It needs a 2025-or-newer build, because the `gfxcapture` source is new.
 
 ## Building

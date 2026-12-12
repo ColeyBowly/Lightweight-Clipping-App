@@ -33,6 +33,8 @@ namespace LiteClip
         public string OutputFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "Clips");
         public bool StartWithWindows = false;
         public bool PlaySoundOnSave = true;
+        /// <summary>Save clips into a subfolder named after the game in the foreground.</summary>
+        public bool OrganizeByGame = true;
 
         public static string AppDataDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LiteClip");
         public static string LocalDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LiteClip");

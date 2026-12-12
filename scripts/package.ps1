@@ -5,7 +5,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $dist = Join-Path $root "dist\LiteClip"
 dotnet build "$root\src\LiteClip\LiteClip.csproj" -c Release
 New-Item -ItemType Directory -Force $dist | Out-Null
-Copy-Item "$root\src\LiteClip\bin\Release\net48\*" $dist -Exclude *.pdb -Force
+Copy-Item "$root\src\LiteClip\bin\Release\net48\*" $dist -Recurse -Exclude *.pdb -Force
 if (-not (Test-Path "$dist\ffmpeg.exe")) {
     $zip = Join-Path $env:TEMP "ffmpeg-win64-gpl.zip"
     Write-Host "Downloading ffmpeg..."

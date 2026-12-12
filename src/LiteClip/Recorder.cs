@@ -317,7 +317,7 @@ namespace LiteClip
         }
 
         /// <summary>Saves the last N seconds to an MP4. Returns the output path.</summary>
-        public Task<string> SaveClipAsync(Settings s)
+        public Task<string> SaveClipAsync(Settings s, string subfolder = null)
         {
             // Snapshot the segment list right now, before the ring overwrites anything.
             List<string> files;
@@ -336,8 +336,9 @@ namespace LiteClip
 
             return Task.Run(() =>
             {
-                Directory.CreateDirectory(s.OutputFolder);
-                string outPath = Path.Combine(s.OutputFolder, "Clip_" + DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss") + ".mp4");
+                string dir = string.IsNullOrEmpty(subfolder) ? s.OutputFolder : Path.Combine(s.OutputFolder, subfolder);
+                Directory.CreateDirectory(dir);
+                string outPath = Path.Combine(dir, (subfolder ?? "Clip") + " " + DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss") + ".mp4");
                 string tmpDir = Path.Combine(Settings.LocalDir, "save");
                 Directory.CreateDirectory(tmpDir);
                 string tmp = Path.Combine(tmpDir, "joined_" + Environment.TickCount + ".ts");
