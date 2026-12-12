@@ -31,6 +31,7 @@ namespace LiteClip
         public Settings Settings => _settings;
         public string Status => _recorder.Status;
         public bool Paused => _paused;
+        public string EncoderLabel => Encoders.Label(_recorder.ActiveEncoder);
         public event Action<string> StatusChanged;
         public event Action<string> ClipSaved;
         System.Windows.Forms.Timer _deviceDebounce;
@@ -64,7 +65,8 @@ namespace LiteClip
             ApplyStartup();
 
             _recorder.StatusChanged += st => _ui.Post(_ => { UpdateStatus(st); StatusChanged?.Invoke(st); }, null);
-            _recorder.Start(_settings);
+            var startSettings = _settings;
+            System.Threading.Tasks.Task.Run(() => _recorder.Start(startSettings)); // encoder detection takes a moment
 
             _deviceDebounce = new System.Windows.Forms.Timer { Interval = 2000 };
             _deviceDebounce.Tick += (s, e) =>
@@ -195,7 +197,7 @@ namespace LiteClip
         {
             _paused = !_paused;
             if (_paused) { _recorder.Stop(); _pauseItem.Text = "Resume recording"; }
-            else { _recorder.Start(_settings); _pauseItem.Text = "Pause recording"; }
+            else { var st = _settings; System.Threading.Tasks.Task.Run(() => _recorder.Start(st)); _pauseItem.Text = "Pause recording"; }
             StatusChanged?.Invoke(_recorder.Status);
         }
 

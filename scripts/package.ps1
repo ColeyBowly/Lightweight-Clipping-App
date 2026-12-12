@@ -14,4 +14,10 @@ if (-not (Test-Path "$dist\ffmpeg.exe")) {
     Expand-Archive $zip $tmp -Force
     Copy-Item (Get-ChildItem $tmp -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName $dist
 }
-Write-Host "Done: $dist"
+Copy-Item "$root\package\READ ME FIRST.txt" $dist -Force
+Remove-Item "$dist\Microsoft.Web.WebView2.Wpf.dll", "$dist\runtimes" -Recurse -Force -ErrorAction SilentlyContinue
+$version = (Get-Item "$dist\LiteClip.exe").VersionInfo.ProductVersion.Split('+')[0]
+$zip = Join-Path $root "dist\LiteClip-$version.zip"
+if (Test-Path $zip) { Remove-Item $zip }
+Compress-Archive -Path $dist -DestinationPath $zip
+Write-Host "Done: $dist and $zip"

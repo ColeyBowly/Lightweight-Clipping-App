@@ -25,11 +25,12 @@ namespace LiteClip
         public VideoCodec Codec = VideoCodec.H264;
         /// <summary>How hard NVENC works per frame. Light = fastest preset, lowest encoder load.</summary>
         public EncoderEffort Effort = EncoderEffort.Light;
+        public EncoderChoice Encoder = EncoderChoice.Auto;
         public int MonitorIndex = 0;
         public CaptureMethod Capture = CaptureMethod.Auto;
         public bool CaptureCursor = true;
         public bool RecordSystemAudio = true;
-        public MicMode Mic = MicMode.Mixed;
+        public MicMode Mic = MicMode.Off; // off by default: never record someone's mic without them choosing to
         /// <summary>Mic device id, empty = Windows default communications/console mic.</summary>
         public string MicDeviceId = "";
         public string Hotkey = "Alt+F10";
@@ -109,7 +110,7 @@ namespace LiteClip
         /// <summary>True when the change requires restarting the capture pipeline.</summary>
         public bool PipelineDiffers(Settings o) =>
             ClipSeconds != o.ClipSeconds || Fps != o.Fps || OutputHeight != o.OutputHeight ||
-            BitrateMbps != o.BitrateMbps || Codec != o.Codec || Effort != o.Effort || MonitorIndex != o.MonitorIndex ||
+            BitrateMbps != o.BitrateMbps || Codec != o.Codec || Effort != o.Effort || Encoder != o.Encoder || MonitorIndex != o.MonitorIndex ||
             Capture != o.Capture || CaptureCursor != o.CaptureCursor || RecordSystemAudio != o.RecordSystemAudio ||
             Mic != o.Mic || MicDeviceId != o.MicDeviceId;
     }

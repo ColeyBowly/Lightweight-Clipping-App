@@ -1,0 +1,39 @@
+LiteClip - lightweight instant replay for Windows 10/11
+=======================================================
+
+INSTALL
+1. Before unzipping: right-click the .zip > Properties > tick "Unblock" > OK.
+   (This stops Windows SmartScreen from warning about the app. It's not signed
+   because code-signing certificates cost money, not because anything is wrong.)
+2. Unzip the folder anywhere you like, e.g. Documents\LiteClip. Keep all the
+   files together.
+3. Run LiteClip.exe.
+
+If you skipped step 1 and Windows shows "Windows protected your PC", click
+"More info" and then "Run anyway".
+
+USING IT
+- A red dot in the system tray means it's recording. Grey means paused or
+  starting up.
+- Press Alt+F10 to save the last 60 seconds. You'll hear a chime.
+- Click the tray dot to open your clip library. You can play, trim, rename and
+  favorite clips there, and drag them straight into Discord.
+- Settings (in the window) let you change the hotkey, clip length, quality,
+  microphone and more. The microphone is OFF until you turn it on.
+- "Import from Medal" (top of the library) copies or moves your Medal clips in.
+
+WHAT IT NEEDS
+- Windows 10 (1903 or newer) or Windows 11.
+- Any recent NVIDIA, AMD or Intel graphics. LiteClip picks the GPU's video
+  encoder automatically. With no usable GPU encoder it falls back to the CPU,
+  which works but is much heavier (it records at 1080p in that case).
+- Nothing else to install: .NET Framework 4.8 and the WebView2 runtime come with
+  Windows 11. (On older Windows 10 installs, get WebView2 from
+  https://go.microsoft.com/fwlink/p/?LinkId=2124703 if the window won't open.)
+
+TO START IT WITH WINDOWS: Settings > General > "Start LiteClip when Windows starts".
+TO UNINSTALL: exit it from the tray, untick "start with Windows" first if you
+turned it on, then delete the folder. Settings live in %APPDATA%\LiteClip and
+the replay buffer in %LOCALAPPDATA%\LiteClip, and you can delete both.
+
+Clips are saved to Videos\Clips\<game name>.

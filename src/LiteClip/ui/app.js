@@ -438,6 +438,7 @@ function renderStatus(st) {
   if (st.recording) sub.append("Press ", el("kbd", { text: st.hotkey }), ` to save the last ${st.clipSeconds} s`);
   else sub.textContent = st.paused ? "Nothing is being captured." : st.text;
   $("#btn-pause").textContent = st.paused ? "Resume" : "Pause";
+  $("#enc-active").textContent = st.recording && st.encoder ? "Using " + st.encoder : "";
   $("#btn-save-now").disabled = !st.recording;
 }
 bridge.on("status", renderStatus);
@@ -455,7 +456,7 @@ $("#btn-save-now").onclick = () => bridge.call("saveClipNow");
 $("#btn-pause").onclick = () => bridge.call("togglePause").then(renderStatus);
 
 /* ----------------------------------------------------------------- settings */
-const S_FIELDS = ["ClipSeconds", "Hotkey", "OutputFolder", "OrganizeByGame", "OutputHeight", "Fps", "BitrateMbps", "Codec", "Effort", "MonitorIndex", "Capture", "CaptureCursor", "RecordSystemAudio", "Mic", "MicDeviceId", "StartWithWindows", "PlaySoundOnSave"];
+const S_FIELDS = ["ClipSeconds", "Hotkey", "OutputFolder", "OrganizeByGame", "OutputHeight", "Fps", "BitrateMbps", "Codec", "Effort", "Encoder", "MonitorIndex", "Capture", "CaptureCursor", "RecordSystemAudio", "Mic", "MicDeviceId", "StartWithWindows", "PlaySoundOnSave"];
 function fillSettings() {
   const s = state.settings; if (!s) return;
   const mon = $("#s-MonitorIndex"); mon.replaceChildren(...state.init.monitors.map(m => el("option", { value: m.index, text: m.label })));
@@ -515,6 +516,44 @@ $("#settings-form").addEventListener("submit", async e => {
   btn.disabled = false;
 });
 
+/* ----------------------------------------------------------------- Medal import */
+const imp = { path: null, count: 0 };
+async function scanMedal(path) {
+  $("#imp-summary").textContent = "Looking for your Medal clips...";
+  $("#imp-go").disabled = true;
+  try {
+    const r = await bridge.call("medalScan", { path });
+    imp.path = r.path; imp.count = r.count;
+    $("#imp-path").textContent = r.path || "Medal's folder wasn't found. Choose it.";
+    $("#imp-path").title = r.path || "";
+    if (!r.path) $("#imp-summary").textContent = "Medal's clip folder wasn't found automatically. Choose the folder Medal saves to.";
+    else if (!r.count) $("#imp-summary").textContent = "No clips found in this folder. If Medal saves somewhere else, choose that folder.";
+    else {
+      const g = r.games.length;
+      $("#imp-summary").textContent = `Found ${r.count} clip${r.count === 1 ? "" : "s"} (${fmtSize(r.bytes)}) from ${g} game${g === 1 ? "" : "s"}${g && g <= 4 ? ": " + r.games.join(", ") : ""}.`;
+      $("#imp-go").disabled = false;
+    }
+  } catch (e) { $("#imp-summary").textContent = e.message; }
+}
+function closeImport() { $("#import").hidden = true; }
+$("#btn-import").onclick = () => { $("#import").hidden = false; scanMedal(null); };
+$("#imp-cancel").onclick = closeImport;
+$("#import").addEventListener("click", e => { if (e.target.id === "import") closeImport(); });
+$("#imp-change").onclick = async () => { const p = await bridge.call("pickFolder", { path: imp.path }); if (p) scanMedal(p); };
+$("#imp-go").onclick = async () => {
+  const move = document.querySelector("input[name=imp-mode]:checked").value === "move";
+  closeImport();
+  const j = job(`${move ? "Moving" : "Copying"} ${imp.count} Medal clips`);
+  try {
+    const r = await bridge.call("medalImport", { path: imp.path, move }, p => j.progress(p));
+    const parts = [`Imported ${r.imported} clip${r.imported === 1 ? "" : "s"}`];
+    if (r.skipped) parts.push(`${r.skipped} already in your library`);
+    if (r.failed) parts.push(`${r.failed} couldn't be imported (see log)`);
+    j.done(parts.join(", "));
+    loadClips();
+  } catch (e) { j.fail(e); }
+};
+
 /* ----------------------------------------------------------------- wiring */
 $$(".side > .nav .nav-item, .side-foot .nav-item").forEach(b => b.onclick = () => show(b.dataset.view));
 $("#search").addEventListener("input", e => { state.search = e.target.value; renderGrid(); });
@@ -533,6 +572,7 @@ document.addEventListener("contextmenu", e => { if (!e.target.matches("input[typ
 
 document.addEventListener("keydown", e => {
   if (!$("#modal").hidden) { if (e.key === "Escape") $("#modal-cancel").click(); return; }
+  if (!$("#import").hidden) { if (e.key === "Escape") closeImport(); return; }
   const typing = e.target.matches("input[type=text], input[type=search], input[type=number], input:not([type])");
   if (state.view === "player" && !typing) {
     const k = e.key;

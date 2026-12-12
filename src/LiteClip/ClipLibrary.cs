@@ -299,7 +299,7 @@ namespace LiteClip
 
         /// <summary>Cuts [start,end]. Fast mode copies streams (cuts snap to the nearest keyframe, at most 1 s off);
         /// precise mode re-encodes with NVENC.</summary>
-        public string Trim(string id, double start, double end, bool precise, Action<double> progress)
+        public string Trim(string id, double start, double end, bool precise, EncoderChoice encoder, Action<double> progress)
         {
             var src = FullPath(id);
             var dst = Sibling(id, " (trim)");
@@ -308,9 +308,9 @@ namespace LiteClip
             if (precise)
             {
                 var info = Ffmpeg.Probe(src);
-                string enc = info.VideoCodec.StartsWith("hevc") ? "hevc_nvenc" : "h264_nvenc";
                 double mbps = info.Duration > 0 ? new FileInfo(src).Length * 8 / info.Duration / 1e6 : 20;
-                args = $"-ss {Ffmpeg.Sec(start)} -i \"{src}\" -t {Ffmpeg.Sec(len)} -map 0:v -map 0:a? -c:v {enc} -preset p5 -rc vbr -b:v {Math.Max(4, (int)mbps)}M -c:a aac -b:a 160k -movflags +faststart \"{dst}\"";
+                string venc = Encoders.FileArgs(encoder, info.VideoCodec.StartsWith("hevc"), Math.Max(4000, (int)(mbps * 1000)), false);
+                args = $"-ss {Ffmpeg.Sec(start)} -i \"{src}\" -t {Ffmpeg.Sec(len)} -map 0:v -map 0:a? {venc} -c:a aac -b:a 160k -movflags +faststart \"{dst}\"";
             }
             else
             {
@@ -321,7 +321,7 @@ namespace LiteClip
         }
 
         /// <summary>Re-encodes with NVENC to fit under a target size (for Discord's upload limits).</summary>
-        public string Compress(string id, double targetMB, Action<double> progress)
+        public string Compress(string id, double targetMB, EncoderChoice encoder, Action<double> progress)
         {
             var src = FullPath(id);
             var info = Ffmpeg.Probe(src);
@@ -341,7 +341,7 @@ namespace LiteClip
             string audio = info.AudioTracks >= 2
                 ? $"-filter_complex \"[0:a:0][0:a:1]amix=inputs=2:normalize=0[a]\" -map 0:v -map \"[a]\""
                 : "-map 0:v -map 0:a?";
-            string args = $"-i \"{src}\" {audio} {scale} {fps} -c:v h264_nvenc -preset p6 -tune hq -multipass fullres -rc vbr -b:v {v}k -maxrate {v}k -bufsize {v * 2}k -c:a aac -b:a {audioKbps}k -movflags +faststart \"{dst}\"";
+            string args = $"-i \"{src}\" {audio} {scale} {fps} {Encoders.FileArgs(encoder, false, v, true)} -c:a aac -b:a {audioKbps}k -movflags +faststart \"{dst}\"";
             if (!Ffmpeg.Run(args, out string err, info.Duration, progress)) { TryDelete(dst); throw new Exception(LastLine(err)); }
             return RelId(dst);
         }

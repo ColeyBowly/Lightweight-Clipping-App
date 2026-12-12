@@ -53,6 +53,7 @@
             <option value="big">Largest first</option>
             <option value="name">Name A to Z</option>
           </select>
+          <button class="btn btn-ghost" id="btn-import" title="Bring in clips from Medal">Import from Medal</button>
           <button class="btn btn-ghost" id="btn-open-folder" title="Open the clips folder in Explorer">Open folder</button>
         </div>
       </header>
@@ -178,6 +179,7 @@
           <div class="field"><label for="s-Fps">Frame rate</label><div class="ctl"><select id="s-Fps" class="select"><option>30</option><option>60</option><option>120</option><option>144</option></select><span class="unit">fps</span></div></div>
           <div class="field"><label for="s-BitrateMbps">Quality</label><div class="ctl"><input type="range" id="s-BitrateMbps" min="5" max="120" step="5" class="grow"><output id="bitrate-v" class="unit"></output></div></div>
           <div class="field"><label for="s-Codec">Format</label><div class="ctl"><select id="s-Codec" class="select"><option value="H264">H.264, plays everywhere</option><option value="HEVC">HEVC, about half the file size</option></select></div></div>
+          <div class="field"><label for="s-Encoder">Video encoder</label><div class="ctl"><select id="s-Encoder" class="select"><option value="Auto">Automatic</option><option value="Nvidia">NVIDIA (NVENC)</option><option value="Amd">AMD (AMF)</option><option value="Intel">Intel (Quick Sync)</option><option value="Cpu">CPU (slow, last resort)</option></select><span class="unit" id="enc-active"></span></div></div>
           <div class="field"><label for="s-Effort">Encoder load</label><div class="ctl"><select id="s-Effort" class="select"><option value="Light">Light, lowest GPU use</option><option value="Balanced">Balanced</option><option value="Quality">Quality, best detail per MB</option></select></div></div>
           <div class="field"><label for="s-MonitorIndex">Monitor</label><div class="ctl"><select id="s-MonitorIndex" class="select"></select></div></div>
           <div class="field"><label for="s-Capture">Capture method</label><div class="ctl"><select id="s-Capture" class="select"><option value="Auto">Automatic</option><option value="WindowsGraphicsCapture">Windows Graphics Capture</option><option value="DesktopDuplication">Desktop Duplication (native resolution only)</option></select></div></div>
@@ -206,6 +208,18 @@
 
 <div class="jobs" id="jobs" aria-live="polite"></div>
 <div class="modal" id="modal" hidden><div class="modal-card" role="dialog" aria-modal="true"><h3 id="modal-title"></h3><p id="modal-text"></p><input id="modal-input" class="modal-input" hidden list="game-list"><datalist id="game-list"></datalist><div class="modal-actions"><button class="btn btn-ghost" id="modal-cancel">Cancel</button><button class="btn" id="modal-ok">OK</button></div></div></div>
+
+<div class="modal" id="import" hidden><div class="modal-card import-card" role="dialog" aria-modal="true" aria-labelledby="imp-title">
+  <h3 id="imp-title">Import clips from Medal</h3>
+  <p id="imp-summary">Looking for your Medal clips...</p>
+  <div class="imp-path"><span id="imp-path"></span><button class="btn btn-ghost btn-small" id="imp-change">Choose folder</button></div>
+  <div class="imp-mode" role="radiogroup" aria-label="Copy or move">
+    <label class="imp-opt"><input type="radio" name="imp-mode" value="copy" checked><span><b>Copy</b><small>Keeps Medal's clips where they are. Uses extra disk space.</small></span></label>
+    <label class="imp-opt"><input type="radio" name="imp-mode" value="move"><span><b>Move</b><small>Frees the space, but Medal won't show these clips anymore.</small></span></label>
+  </div>
+  <p class="hint">Clips go into a folder per game. Clips you've already imported are skipped.</p>
+  <div class="modal-actions"><button class="btn btn-ghost" id="imp-cancel">Cancel</button><button class="btn btn-accent" id="imp-go" disabled>Import</button></div>
+</div></div>
 
 <script src="app.js"></script>
 </body>

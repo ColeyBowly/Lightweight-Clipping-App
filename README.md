@@ -38,7 +38,8 @@ In **Settings** you can change:
 | Codec | H.264 (or HEVC for smaller files) |
 | Monitor | Primary |
 | Game/desktop audio | On |
-| Microphone | Mixed into game audio (or off, or a separate track) |
+| Microphone | Off on a fresh install (can be mixed into game audio or kept as a separate track) |
+| Encoder | Auto: NVIDIA NVENC, then AMD AMF, then Intel Quick Sync, then CPU (x264, capped at 1080p) |
 | Folder per game | On |
 | Start with Windows | Off (starts quietly in the tray when on) |
 
@@ -47,9 +48,17 @@ Settings live in `%APPDATA%\LiteClip\settings.ini`. The log is at `%LOCALAPPDATA
 ## Requirements
 
 - Windows 10 1903+ / Windows 11
-- An NVIDIA GPU with NVENC (GTX 900 series or newer) and a recent driver
+- A GPU video encoder is strongly recommended: NVIDIA (GTX 900 or newer), AMD (RX 400 or newer) or Intel (6th gen or newer). LiteClip tests which one works at startup and falls back to the next if one fails. Without one it encodes on the CPU, which is much heavier.
 - Microsoft Edge WebView2 Runtime (comes with Windows 11)
 - `ffmpeg.exe` next to `LiteClip.exe` (`scripts/package.ps1` downloads it). It needs a 2025-or-newer build, because the `gfxcapture` source is new.
+
+## Importing from Medal
+
+Click **Import from Medal** in the library. LiteClip reads Medal's clip folder from `%APPDATA%\Medal\store\settings.json` (falls back to `Videos\Medal` or `C:\Medal`), or you can choose a folder. Clips are copied (or moved) into `<clips folder>\<game>\`, keeping their dates. Clips already imported are skipped, so it's safe to run again.
+
+## Sharing it with a friend
+
+Send the whole `LiteClip` folder as a zip (`scripts/package.ps1` makes `dist\LiteClip-<version>.zip`, and pushing a `v*` tag publishes it as a GitHub release). It includes `READ ME FIRST.txt`. The exe isn't code-signed, so Windows SmartScreen may warn the first time: unblock the zip (Properties > Unblock) before extracting, or click **More info > Run anyway**.
 
 ## Building
 

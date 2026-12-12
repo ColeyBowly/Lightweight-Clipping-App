@@ -22,6 +22,7 @@ namespace LiteClip
         Settings Settings { get; }
         string Status { get; }
         bool Paused { get; }
+        string EncoderLabel { get; }
         event Action<string> StatusChanged;
         event Action<string> ClipSaved; // full path
         void ApplySettings(Settings s);
@@ -173,6 +174,7 @@ namespace LiteClip
             ["paused"] = _host.Paused,
             ["clipSeconds"] = _host.Settings.ClipSeconds,
             ["hotkey"] = _host.Settings.Hotkey,
+            ["encoder"] = _host.EncoderLabel,
         };
 
         async void OnMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
@@ -222,9 +224,29 @@ namespace LiteClip
                 case "rename": return _lib.Get(_lib.Rename(Str(a, "id"), Str(a, "name")));
                 case "move": return _lib.Get(_lib.MoveToGame(Str(a, "id"), Str(a, "game")));
                 case "delete": _lib.Delete(Str(a, "id")); return null;
-                case "trim": return _lib.Get(_lib.Trim(Str(a, "id"), Num(a, "start"), Num(a, "end"), Bool(a, "precise"), progress));
-                case "compress": return _lib.Get(_lib.Compress(Str(a, "id"), Num(a, "mb"), progress));
+                case "trim": return _lib.Get(_lib.Trim(Str(a, "id"), Num(a, "start"), Num(a, "end"), Bool(a, "precise"), Encoders.ForFiles(_host.Settings), progress));
+                case "compress": return _lib.Get(_lib.Compress(Str(a, "id"), Num(a, "mb"), Encoders.ForFiles(_host.Settings), progress));
                 case "mix": return _lib.Get(_lib.ExportMix(Str(a, "id"), Num(a, "game"), Num(a, "mic"), progress));
+                case "medalScan":
+                {
+                    string path = Str(a, "path");
+                    if (string.IsNullOrEmpty(path)) path = MedalImport.FindFolder();
+                    var found = path != null ? MedalImport.Scan(path) : new List<MedalImport.Found>();
+                    return new Dictionary<string, object>
+                    {
+                        ["path"] = path,
+                        ["count"] = found.Count,
+                        ["bytes"] = found.Sum(f => f.Size),
+                        ["games"] = found.Select(f => f.Game).Distinct().OrderBy(g => g).ToList(),
+                    };
+                }
+                case "medalImport":
+                {
+                    var found = MedalImport.Scan(Str(a, "path"));
+                    if (found.Count == 0) throw new Exception("No Medal clips found in that folder.");
+                    var r = MedalImport.Import(found, _host.Settings.OutputFolder, Bool(a, "move"), progress);
+                    return new Dictionary<string, object> { ["imported"] = r.Imported, ["skipped"] = r.Skipped, ["failed"] = r.Failed };
+                }
                 case "micTrack": return "https://tmp.liteclip/" + _lib.ExtractMicTrack(Str(a, "id"));
                 default: throw new Exception("Unknown command " + cmd);
             }

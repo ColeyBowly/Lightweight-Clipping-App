@@ -12,7 +12,7 @@ namespace LiteClip
 {
     /// <summary>
     /// Runs the always-on replay buffer: one ffmpeg process that captures the screen on the GPU
-    /// (Windows Graphics Capture or Desktop Duplication), encodes with NVENC, and writes a ring of
+    /// (Windows Graphics Capture or Desktop Duplication), encodes on the GPU (NVENC/AMF/Quick Sync, CPU as a fallback), and writes a ring of
     /// short MPEG-TS segments to disk. Saving a clip stitches the newest segments into an MP4.
     /// </summary>
     public sealed class Recorder : IDisposable
@@ -30,6 +30,9 @@ namespace LiteClip
         bool _wantRunning;
         int _quickFailures;
         bool _useDdaFallback;
+        EncoderChoice _encoder = EncoderChoice.Nvidia;
+        readonly HashSet<EncoderChoice> _badEncoders = new HashSet<EncoderChoice>();
+        public EncoderChoice ActiveEncoder => _encoder;
         DateTime _startedAt;
         Timer _restartTimer;
         Timer _confirmTimer;
@@ -94,6 +97,7 @@ namespace LiteClip
                 Directory.CreateDirectory(_bufferDir);
 
                 long skew = ClockSkewMicros();
+                _encoder = Encoders.Resolve(_settings.Encoder, _badEncoders);
                 var clock = Stopwatch.StartNew();
                 // ffmpeg's wall clock can disagree with .NET's (seen: ~11 minutes on one PC), so convert
                 // our start time into ffmpeg's clock before stamping video frames with it.
@@ -147,7 +151,7 @@ namespace LiteClip
                 SetStatus("Starting capture...");
                 // Only report "Recording" once ffmpeg has actually written video to the buffer.
                 var started = p;
-                string recText = $"Recording ({(UseWgc ? "WGC" : "DDA")}, {DescribeRes()} @ {_settings.Fps} fps, NVENC {_settings.Codec})";
+                string recText = $"Recording ({(UseWgc ? "WGC" : "DDA")}, {DescribeRes()} @ {_settings.Fps} fps, {Encoders.Label(_encoder)})";
                 _confirmTimer?.Dispose();
                 int checks = 0;
                 Timer t = null;
@@ -184,7 +188,11 @@ namespace LiteClip
             catch { }
         }
 
-        string DescribeRes() => _settings.OutputHeight > 0 ? _settings.OutputHeight + "p" : "native";
+        string DescribeRes() => EffectiveHeight > 0 ? EffectiveHeight + "p" : "native";
+
+        /// <summary>Requested output height; CPU encoding is capped at 1080p to keep it usable.</summary>
+        int EffectiveHeight =>
+            _encoder == EncoderChoice.Cpu && (_settings.OutputHeight <= 0 || _settings.OutputHeight > 1080) ? 1080 : _settings.OutputHeight;
 
         static long _skew;
         static DateTime _skewMeasured = DateTime.MinValue;
@@ -268,14 +276,17 @@ namespace LiteClip
             }
             else
             {
-                // Desktop Duplication has no GPU scaler in ffmpeg, so it always records at native resolution.
+                // Desktop Duplication has no GPU scaler in ffmpeg, so it records at native resolution
+                // (the CPU path scales after downloading the frames).
                 src = $"ddagrab=output_idx={s.MonitorIndex}:framerate={s.Fps}:draw_mouse={(s.CaptureCursor ? 1 : 0)}";
             }
+            string tail = Encoders.CaptureFilterTail(_encoder);
+            if (_encoder == EncoderChoice.Cpu && !UseWgc && TargetSize().HasValue) tail += $",scale=-2:{TargetSize().Value.h}";
             // Stamp frames with wall-clock time relative to t0 so they line up with the audio pipes,
             // then resample to constant frame rate.
             var graph = new List<string>
             {
-                $"{src},settb=1/1000000,setpts=RTCTIME-{t0},fps={s.Fps}[v]"
+                $"{src},settb=1/1000000,setpts=RTCTIME-{t0},fps={s.Fps}{tail}[v]"
             };
 
             string aSys = null, aMic = null;
@@ -308,13 +319,7 @@ namespace LiteClip
             a.Append("-map \"[v]\" ");
             foreach (var m in audioMaps) a.Append($"-map \"{m}\" ");
 
-            int br = s.BitrateMbps;
-            string enc = s.Codec == VideoCodec.HEVC ? "hevc_nvenc" : "h264_nvenc";
-            string preset = s.Effort == EncoderEffort.Quality ? "p6" : s.Effort == EncoderEffort.Balanced ? "p4" : "p1";
-            // Light: fastest preset, no B-frames, no lookahead. At replay bitrates the quality difference is small.
-            string extra = s.Effort == EncoderEffort.Light ? "-bf 0 -rc-lookahead 0 " : "";
-            a.Append($"-c:v {enc} -preset {preset} -tune hq {extra}-rc vbr -b:v {br}M -maxrate {br * 3 / 2}M -bufsize {br * 2}M ");
-            a.Append($"-g {s.Fps} -forced-idr 1 ");
+            a.Append(Encoders.CaptureArgs(_encoder, s)).Append(' ');
             if (audioMaps.Count > 0) a.Append("-c:a aac -b:a 160k ");
 
             int wrap = (int)Math.Ceiling(s.ClipSeconds / SegmentSeconds) + 4;
@@ -325,14 +330,14 @@ namespace LiteClip
 
         (int w, int h)? TargetSize()
         {
-            if (_settings.OutputHeight <= 0) return null;
+            if (EffectiveHeight <= 0) return null;
             try
             {
                 var screens = System.Windows.Forms.Screen.AllScreens;
                 var scr = _settings.MonitorIndex < screens.Length ? screens[_settings.MonitorIndex] : System.Windows.Forms.Screen.PrimaryScreen;
                 int nh = scr.Bounds.Height, nw = scr.Bounds.Width;
-                if (_settings.OutputHeight >= nh) return null; // never upscale
-                int h = _settings.OutputHeight / 2 * 2;
+                if (EffectiveHeight >= nh) return null; // never upscale
+                int h = EffectiveHeight / 2 * 2;
                 int w = (int)Math.Round(h * (double)nw / nh / 2.0) * 2;
                 return (w, h);
             }
@@ -363,6 +368,12 @@ namespace LiteClip
                     _useDdaFallback = true;
                     _quickFailures = 0;
                 }
+                if (quick && _encoder != EncoderChoice.Cpu && Encoders.LooksLikeEncoderError(tail) && _quickFailures >= 2)
+                {
+                    Log.Write($"{Encoders.Label(_encoder)} keeps failing, trying the next encoder.");
+                    _badEncoders.Add(_encoder);
+                    _quickFailures = 0;
+                }
                 string reason = ShortError(tail);
                 SetStatus("Capture stopped" + (reason != null ? ": " + reason : "") + ". Retrying...");
                 ScheduleRestart(_quickFailures > 3 ? 15000 : 3000);
@@ -372,7 +383,7 @@ namespace LiteClip
         static string ShortError(string tail)
         {
             if (string.IsNullOrEmpty(tail)) return null;
-            if (tail.IndexOf("nvenc", StringComparison.OrdinalIgnoreCase) >= 0) return "NVENC error (see log)";
+            if (Encoders.LooksLikeEncoderError(tail)) return "video encoder error (see log)";
             var parts = tail.Split('|');
             var last = parts[parts.Length - 1].Trim();
             return last.Length > 80 ? last.Substring(0, 80) + "..." : last;
