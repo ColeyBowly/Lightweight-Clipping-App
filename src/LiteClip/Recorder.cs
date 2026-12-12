@@ -90,8 +90,11 @@ namespace LiteClip
                 Directory.CreateDirectory(_bufferDir);
                 foreach (var f in Directory.GetFiles(_bufferDir)) { try { File.Delete(f); } catch { } }
 
+                long skew = ClockSkewMicros();
                 var clock = Stopwatch.StartNew();
-                long t0Micros = UnixMicrosNow(); // same clock ffmpeg's RTCTIME uses
+                // ffmpeg's wall clock can disagree with .NET's (seen: ~11 minutes on one PC), so convert
+                // our start time into ffmpeg's clock before stamping video frames with it.
+                long t0Micros = UnixMicrosNow() + skew;
                 // Small correction: RTCTIME at t0 should equal pipe sample 0.
                 _system = null; _mic = null;
                 if (_settings.RecordSystemAudio)
@@ -167,6 +170,58 @@ namespace LiteClip
         }
 
         string DescribeRes() => _settings.OutputHeight > 0 ? _settings.OutputHeight + "p" : "native";
+
+        static long _skew;
+        static DateTime _skewMeasured = DateTime.MinValue;
+
+        /// <summary>
+        /// Measures (ffmpeg's RTCTIME) minus (.NET's UtcNow) in microseconds by having ffmpeg print the
+        /// wall-clock time of frames produced in real time. Line delivery only adds latency, so the
+        /// largest (pts - arrival) is the closest estimate.
+        /// </summary>
+        static long ClockSkewMicros()
+        {
+            if ((DateTime.UtcNow - _skewMeasured).TotalMinutes < 30) return _skew;
+            long best = long.MinValue;
+            int samples = 0;
+            try
+            {
+                var psi = new ProcessStartInfo(FfmpegPath,
+                    "-hide_banner -nostdin -f lavfi -i \"nullsrc=s=16x16:r=50:d=0.8,realtime\" -vf \"settb=1/1000000,setpts=RTCTIME,showinfo\" -f null -")
+                {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true,
+                };
+                var rx = new System.Text.RegularExpressions.Regex(@"\bpts:\s*(\d{10,})");
+                using (var p = new Process { StartInfo = psi })
+                {
+                    p.ErrorDataReceived += (o, e) =>
+                    {
+                        if (e.Data == null) return;
+                        long arrival = UnixMicrosNow();
+                        var m = rx.Match(e.Data);
+                        if (m.Success && long.TryParse(m.Groups[1].Value, out long pts))
+                        {
+                            long d = pts - arrival;
+                            lock (rx) { if (d > best) best = d; samples++; }
+                        }
+                    };
+                    p.Start();
+                    p.BeginErrorReadLine();
+                    p.StandardOutput.ReadToEndAsync();
+                    if (!p.WaitForExit(8000)) { try { p.Kill(); } catch { } }
+                    p.WaitForExit();
+                }
+            }
+            catch (Exception ex) { Log.Write("Clock check failed: " + ex.Message); }
+            if (samples >= 3)
+            {
+                _skew = best;
+                _skewMeasured = DateTime.UtcNow;
+                Log.Write($"ffmpeg clock offset: {best / 1000.0:0.0} ms ({samples} samples)");
+            }
+            else Log.Write("ffmpeg clock offset: couldn't measure, assuming 0");
+            return _skew;
+        }
 
         static long UnixMicrosNow() =>
             (DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).Ticks / 10;
