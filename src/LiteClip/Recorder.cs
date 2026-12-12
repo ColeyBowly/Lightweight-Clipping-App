@@ -63,6 +63,7 @@ namespace LiteClip
 
         public void Restart(Settings s)
         {
+            Log.Write("Restarting capture with new settings");
             lock (_lock) { KillProcess(); }
             Start(s);
         }
@@ -142,17 +143,20 @@ namespace LiteClip
                 string recText = $"Recording ({(UseWgc ? "WGC" : "DDA")}, {DescribeRes()} @ {_settings.Fps} fps, NVENC {_settings.Codec})";
                 _confirmTimer?.Dispose();
                 int checks = 0;
-                _confirmTimer = new Timer(_ =>
+                Timer t = null;
+                t = new Timer(_ =>
                 {
                     lock (_lock)
                     {
-                        if (_proc != started || started.HasExited) { _confirmTimer?.Dispose(); return; }
+                        if (_proc != started || started.HasExited) { t.Dispose(); return; }
                         bool hasData = false;
                         try { hasData = new DirectoryInfo(_bufferDir).GetFiles("seg*.ts").Any(f => f.Length > 0); } catch { }
-                        if (hasData) { _confirmTimer?.Dispose(); _quickFailures = 0; SetStatus(recText); }
+                        if (hasData) { t.Dispose(); _quickFailures = 0; SetStatus(recText); }
                         else if (++checks == 20) SetStatus("Starting capture... (no video yet, see log)");
                     }
-                }, null, 500, 500);
+                }, null, Timeout.Infinite, Timeout.Infinite);
+                _confirmTimer = t;
+                t.Change(500, 500);
             }
             catch (Exception ex)
             {
@@ -227,7 +231,10 @@ namespace LiteClip
                 if (aMic != null) audioMaps.Add(aMic);
             }
 
-            a.Append("-filter_complex \"").Append(string.Join(";", graph)).Append("\" ");
+            // The video source gets its own filter graph. If it shares a graph with the audio inputs,
+            // ffmpeg only polls the capture source when audio arrives, which drops the frame rate to ~6 fps.
+            a.Append("-filter_complex \"").Append(graph[0]).Append("\" ");
+            if (graph.Count > 1) a.Append("-filter_complex \"").Append(string.Join(";", graph.Skip(1))).Append("\" ");
             a.Append("-map \"[v]\" ");
             foreach (var m in audioMaps) a.Append($"-map \"{m}\" ");
 

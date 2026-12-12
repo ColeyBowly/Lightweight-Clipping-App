@@ -26,7 +26,7 @@ namespace LiteClip
         bool _saving;
         bool _paused;
         DeviceWatcher _deviceWatcher;
-        MainWindow _window;
+        volatile MainWindow _window;
 
         public Settings Settings => _settings;
         public string Status => _recorder.Status;
@@ -262,15 +262,32 @@ namespace LiteClip
 
         public void ApplySettings(Settings s)
         {
-            if (!OnTrayThread) { Exception err = null; _ui.Send(_ => { try { ApplySettings(s); } catch (Exception e) { err = e; } }, null); if (err != null) throw err; return; }
+            // Save right away (so the window sees the new values), apply the rest on the tray thread
+            // without making the window wait for the recorder to restart.
             var old = _settings;
             _settings = s;
             try { _settings.Save(); } catch (Exception ex) { Log.Write("Save settings: " + ex.Message); }
-            if (old.Hotkey != _settings.Hotkey) ApplyHotkey(showError: true);
-            ApplyStartup();
-            if (old.PipelineDiffers(_settings) && !_paused) _recorder.Restart(_settings);
-            UpdateStatus(_recorder.Status);
-            StatusChanged?.Invoke(_recorder.Status);
+            Log.Write("Settings saved");
+            _ui.Post(_ =>
+            {
+                try
+                {
+                    if (old.Hotkey != s.Hotkey) ApplyHotkey(showError: true);
+                    ApplyStartup();
+                    if (old.PipelineDiffers(s) && !_paused)
+                    {
+                        // Restarting waits for ffmpeg and the audio devices to close; keep that off the UI thread.
+                        System.Threading.Tasks.Task.Run(() =>
+                        {
+                            try { _recorder.Restart(s); }
+                            catch (Exception ex) { Log.Write("Restart after settings change failed: " + ex); }
+                        });
+                    }
+                    UpdateStatus(_recorder.Status);
+                    StatusChanged?.Invoke(_recorder.Status);
+                }
+                catch (Exception ex) { Log.Write("Applying settings failed: " + ex); }
+            }, null);
         }
 
         public void SaveClipNow() => _ui.Post(_ => SaveClip(), null);
