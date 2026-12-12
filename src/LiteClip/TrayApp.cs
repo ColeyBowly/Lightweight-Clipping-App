@@ -207,35 +207,62 @@ namespace LiteClip
             catch { }
         }
 
+        Thread _windowThread;
+
+        /// <summary>
+        /// Opens the library window. It runs on its own STA thread with its own message loop, so the
+        /// browser engine never shares COM state with the tray/recorder thread, and so a stuck page can't
+        /// freeze the hotkey or tray menu.
+        /// </summary>
         public void ShowWindow(string page)
         {
-            if (_window == null || _window.IsDisposed)
+            var w = _window;
+            if (w != null && !w.IsDisposed && w.IsHandleCreated)
             {
-                _window = new MainWindow(this, page);
-                _window.FormClosed += (s, e) =>
+                try
                 {
-                    _window.Dispose();
+                    w.BeginInvoke((Action)(() =>
+                    {
+                        w.ShowPage(page);
+                        if (w.WindowState == FormWindowState.Minimized) w.WindowState = FormWindowState.Normal;
+                        w.Activate();
+                        w.BringToFront();
+                    }));
+                }
+                catch { }
+                return;
+            }
+            if (_windowThread != null && _windowThread.IsAlive) return; // still starting up
+
+            _windowThread = new Thread(() =>
+            {
+                try
+                {
+                    using (var win = new MainWindow(this, page))
+                    {
+                        _window = win;
+                        Application.Run(win);
+                    }
+                }
+                catch (Exception ex) { Log.Write("Window thread crashed: " + ex); }
+                finally
+                {
                     _window = null;
                     // Give the memory back right away; the browser engine is gone now.
                     GC.Collect();
                     GC.WaitForPendingFinalizers();
-                    SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, (IntPtr)(-1), (IntPtr)(-1));
-                };
-                _window.Show();
-            }
-            else
-            {
-                _window.ShowPage(page);
-                if (_window.WindowState == FormWindowState.Minimized) _window.WindowState = FormWindowState.Normal;
-            }
-            _window.Activate();
-            _window.BringToFront();
+                    try { SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, (IntPtr)(-1), (IntPtr)(-1)); } catch { }
+                }
+            }) { Name = "LiteClipWindow", IsBackground = true };
+            _windowThread.SetApartmentState(ApartmentState.STA);
+            _windowThread.Start();
         }
 
         [DllImport("kernel32.dll")] static extern bool SetProcessWorkingSetSize(IntPtr proc, IntPtr min, IntPtr max);
 
         public void ApplySettings(Settings s)
         {
+            if (!OnTrayThread) { Exception err = null; _ui.Send(_ => { try { ApplySettings(s); } catch (Exception e) { err = e; } }, null); if (err != null) throw err; return; }
             var old = _settings;
             _settings = s;
             try { _settings.Save(); } catch (Exception ex) { Log.Write("Save settings: " + ex.Message); }
@@ -246,13 +273,16 @@ namespace LiteClip
             StatusChanged?.Invoke(_recorder.Status);
         }
 
-        public void SaveClipNow() => SaveClip();
+        public void SaveClipNow() => _ui.Post(_ => SaveClip(), null);
 
-        void IAppHost.TogglePause() => TogglePause();
+        void IAppHost.TogglePause() { if (OnTrayThread) TogglePause(); else _ui.Send(_ => TogglePause(), null); }
+
+        readonly int _trayThreadId = Thread.CurrentThread.ManagedThreadId;
+        bool OnTrayThread => Thread.CurrentThread.ManagedThreadId == _trayThreadId;
 
         protected override void ExitThreadCore()
         {
-            try { _window?.Close(); } catch { }
+            try { var w = _window; if (w != null && w.IsHandleCreated) w.BeginInvoke((Action)w.Close); } catch { }
             try { _deviceWatcher?.Dispose(); } catch { }
             _hotkey.Dispose();
             _recorder.Dispose();

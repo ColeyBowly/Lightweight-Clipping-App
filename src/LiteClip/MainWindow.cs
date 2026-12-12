@@ -89,9 +89,11 @@ namespace LiteClip
             }
             catch (Exception ex)
             {
-                Log.Write("WebView2 init failed: " + ex);
-                MessageBox.Show(this, "LiteClip needs the Microsoft Edge WebView2 Runtime, which normally comes with Windows 11.\n\n" +
-                    "Install it from https://go.microsoft.com/fwlink/p/?LinkId=2124703 and try again.\n\n" + ex.Message, "LiteClip");
+                Log.Write($"WebView2 init failed (thread {System.Threading.Thread.CurrentThread.ManagedThreadId}, apartment {System.Threading.Thread.CurrentThread.GetApartmentState()}): {ex}");
+                string text = ex is WebView2RuntimeNotFoundException
+                    ? "LiteClip needs the Microsoft Edge WebView2 Runtime, which normally comes with Windows 11.\n\nInstall it from https://go.microsoft.com/fwlink/p/?LinkId=2124703 and try again."
+                    : "The LiteClip window couldn't start: " + ex.Message + "\n\nRecording still works from the tray. Details are in the log:\n" + Log.FilePath;
+                MessageBox.Show(this, text, "LiteClip");
                 Close();
                 return;
             }
