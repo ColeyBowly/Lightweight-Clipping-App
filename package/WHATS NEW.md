@@ -1,0 +1,4 @@
+- Fixed clips that stutter after LiteClip has been open for a long time.
+- Fixed game sound going missing after the PC sleeps.
+- New Update button: LiteClip can now update itself.
+- New "Report a bug" button.

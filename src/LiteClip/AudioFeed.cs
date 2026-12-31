@@ -31,6 +31,21 @@ namespace LiteClip
         Thread _pump;
         volatile bool _stop;
 
+        /// <summary>
+        /// Raised (once) when the feed can't continue: Windows ended the audio stream, which happens when the PC
+        /// sleeps, or the stream fell so far behind the clock that padding it would stall the video.
+        /// </summary>
+        public event Action<string> Failed;
+        int _failed;
+        const double MaxGapSeconds = 5;
+
+        void Fail(string why)
+        {
+            if (_stop || Interlocked.Exchange(ref _failed, 1) != 0) return;
+            Log.Write($"Audio[{Name}] {why}");
+            Failed?.Invoke(why);
+        }
+
         readonly object _bufLock = new object();
         byte[] _buf = new byte[1 << 20];
         int _bufLen;
@@ -107,7 +122,7 @@ namespace LiteClip
             Log.Write($"Audio[{Name}] format: {Format.SampleRate} Hz, {Format.Channels} ch, {Format.BitsPerSample} bit, {FfmpegSampleFormat}");
 
             _capture.DataAvailable += OnData;
-            _capture.RecordingStopped += (s, e) => { if (e.Exception != null) Log.Write($"Audio[{Name}] stopped: {e.Exception.Message}"); };
+            _capture.RecordingStopped += (s, e) => { if (e.Exception != null) Fail("stopped: " + e.Exception.Message.Trim()); };
 
             _pipe = new NamedPipeServerStream(PipeName, PipeDirection.Out, 1, PipeTransmissionMode.Byte,
                 PipeOptions.Asynchronous, 0, 1 << 20);
@@ -160,6 +175,7 @@ namespace LiteClip
                 while (!_stop)
                 {
                     long target = (long)(clock.Elapsed.TotalSeconds * bytesPerSec) / block * block;
+                    if (target - written > bytesPerSec * MaxGapSeconds && written > 0) { Fail("fell behind the clock (did the PC sleep?)"); return; }
                     int n;
                     lock (_bufLock)
                     {

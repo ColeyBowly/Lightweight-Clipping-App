@@ -294,6 +294,12 @@ namespace LiteClip
             }, null);
         }
 
+        public void RestartForUpdate()
+        {
+            Updater.LaunchNew(AppDomain.CurrentDomain.BaseDirectory);
+            _ui.Post(_ => ExitThread(), null);
+        }
+
         public void SaveClipNow() => _ui.Post(_ => SaveClip(), null);
 
         void IAppHost.TogglePause() { if (OnTrayThread) TogglePause(); else _ui.Send(_ => TogglePause(), null); }

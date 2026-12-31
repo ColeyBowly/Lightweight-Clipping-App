@@ -554,8 +554,47 @@ $("#imp-go").onclick = async () => {
   } catch (e) { j.fail(e); }
 };
 
+/* ----------------------------------------------------------------- updates */
+async function checkUpdate(manual) {
+  const note = $("#update-note"), btn = $("#btn-check-update");
+  if (manual) { note.textContent = "Checking..."; btn.disabled = true; }
+  try {
+    const u = await bridge.call("checkUpdate");
+    state.update = u;
+    $("#btn-update").hidden = !u;
+    if (u) $("#update-label").textContent = `Update to ${u.version}`;
+    note.textContent = u ? `Version ${u.version} is ready.` : manual ? "You have the newest version." : "";
+    if (u && manual) installUpdate();
+  } catch (e) { if (manual) note.textContent = e.message; }
+  btn.disabled = false;
+}
+async function installUpdate() {
+  const u = state.update; if (!u || state.updating) return;
+  const ok = await modal({ title: `Update to version ${u.version}?`, text: `Downloads ${fmtSize(u.bytes)}, then LiteClip restarts by itself. Save any moment you want to keep first, because the replay buffer starts over.`, ok: "Update now" });
+  if (!ok) return;
+  state.updating = true; $("#btn-update").disabled = true;
+  const j = job(`Updating to ${u.version}`);
+  try { await bridge.call("installUpdate", {}, p => j.progress(p)); j.done("Restarting LiteClip"); }
+  catch (e) { j.fail(e); state.updating = false; $("#btn-update").disabled = false; }
+}
+$("#btn-update").onclick = installUpdate;
+$("#btn-check-update").onclick = () => checkUpdate(true);
+
+/* ----------------------------------------------------------------- bug report */
+function closeReport() { $("#report").hidden = true; }
+$("#btn-report").onclick = () => { $("#rep-error").textContent = ""; $("#report").hidden = false; $("#rep-text").focus(); };
+$("#rep-cancel").onclick = closeReport;
+$("#rep-send").onclick = async () => {
+  const btn = $("#rep-send"); btn.disabled = true; btn.textContent = "Sending..."; $("#rep-error").textContent = "";
+  try {
+    await bridge.call("sendReport", { text: $("#rep-text").value, from: $("#rep-from").value, log: $("#rep-log").checked });
+    $("#rep-text").value = ""; closeReport(); toast("Report sent. Thank you!");
+  } catch (e) { $("#rep-error").textContent = e.message; }
+  btn.disabled = false; btn.textContent = "Send report";
+};
+
 /* ----------------------------------------------------------------- wiring */
-$$(".side > .nav .nav-item, .side-foot .nav-item").forEach(b => b.onclick = () => show(b.dataset.view));
+$$(".side > .nav .nav-item, .side-foot .nav-item[data-view]").forEach(b => b.onclick = () => show(b.dataset.view));
 $("#search").addEventListener("input", e => { state.search = e.target.value; renderGrid(); });
 $("#sort").addEventListener("change", e => { state.sort = e.target.value; renderGrid(); });
 $("#btn-open-folder").onclick = () => bridge.call("openFolder");
@@ -568,11 +607,12 @@ $("#rate").addEventListener("change", e => { video.playbackRate = +e.target.valu
 $("#vol").addEventListener("input", applyVolumes);
 $("#vol-game").addEventListener("input", () => { applyVolumes(); updateMixLabels(); });
 $("#vol-mic").addEventListener("input", () => { applyVolumes(); updateMixLabels(); });
-document.addEventListener("contextmenu", e => { if (!e.target.matches("input[type=text], input[type=search], input:not([type])")) e.preventDefault(); });
+document.addEventListener("contextmenu", e => { if (!e.target.matches("input[type=text], input[type=search], input:not([type]), textarea")) e.preventDefault(); });
 
 document.addEventListener("keydown", e => {
   if (!$("#modal").hidden) { if (e.key === "Escape") $("#modal-cancel").click(); return; }
   if (!$("#import").hidden) { if (e.key === "Escape") closeImport(); return; }
+  if (!$("#report").hidden) { if (e.key === "Escape") closeReport(); return; }
   const typing = e.target.matches("input[type=text], input[type=search], input[type=number], input:not([type])");
   if (state.view === "player" && !typing) {
     const k = e.key;
@@ -594,6 +634,8 @@ document.addEventListener("keydown", e => {
   const init = await bridge.call("ready");
   state.init = init; state.settings = init.settings;
   renderStatus(init.status);
+  $("#btn-report").hidden = !init.canReport;
+  checkUpdate(false);
   await loadClips();
   show(init.page === "settings" ? "settings" : "all");
 })();

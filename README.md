@@ -60,6 +60,16 @@ Click **Import from Medal** in the library. LiteClip reads Medal's clip folder f
 
 Send the whole `LiteClip` folder as a zip (`scripts/package.ps1` makes `dist\LiteClip-<version>.zip`, and pushing a `v*` tag publishes it as a GitHub release). It includes `READ ME FIRST.txt`. The exe isn't code-signed, so Windows SmartScreen may warn the first time: unblock the zip (Properties > Unblock) before extracting, or click **More info > Run anyway**.
 
+## Updates
+
+LiteClip asks GitHub for the latest release each time its window opens, and shows an **Update** button if there's a newer one (also under Settings > General). Clicking it downloads `LiteClip-update-<version>.zip`, checks its SHA-256 against GitHub's, swaps the files and restarts. If anything goes wrong, the old files are put back. Friends' copies can only see releases while this repo is public.
+
+To publish a version: raise `<Version>` in `src/LiteClip/LiteClip.csproj`, edit `package/WHATS NEW.md`, merge to `main`, then push a matching tag such as `v0.4.0`. GitHub Actions builds and publishes it.
+
+## Bug reports
+
+**Report a bug** posts the message, app version, main settings and (if ticked) the end of the log to a Discord channel. To turn it on, create a webhook for the channel and save its URL as a repository secret named `LITECLIP_REPORT_URL` (Settings > Secrets and variables > Actions). It's built into the exe, so someone determined could dig it out; if it's ever spammed, delete the webhook and release a version with a new one. Builds without the secret hide the button.
+
 ## Building
 
 Needs the .NET SDK (8 or newer). It targets .NET Framework 4.8, so the output runs without any runtime install.
@@ -79,7 +89,7 @@ WASAPI mic      -> named pipe -> AAC (mixed or separate track) --+
 hotkey -> join newest segments -> trim to last N s -> MP4 (stream copy, no re-encode)
 ```
 
-Audio is captured in the app with WASAPI and fed to ffmpeg through named pipes. The audio feeds are locked to the wall clock, so gaps are padded with silence, and video frames are stamped with the same clock, which keeps them in sync over long sessions. If the default audio device changes (say you plug in a headset), capture restarts automatically.
+Audio is captured in the app with WASAPI and fed to ffmpeg through named pipes. The audio feeds are locked to the wall clock, so gaps are padded with silence, and video follows the capture source's own timestamps, which run on the same steady clock, so they stay in sync over long sessions. The system clock is only read once, to line the two up, because Windows adjusts it. After the PC sleeps or an audio device drops out, capture restarts by itself. If the default audio device changes (say you plug in a headset), capture restarts automatically.
 
 ## Troubleshooting
 

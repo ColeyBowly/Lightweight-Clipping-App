@@ -28,6 +28,7 @@ namespace LiteClip
         void ApplySettings(Settings s);
         void SaveClipNow();
         void TogglePause();
+        void RestartForUpdate();
     }
 
     /// <summary>
@@ -247,9 +248,34 @@ namespace LiteClip
                     var r = MedalImport.Import(found, _host.Settings.OutputFolder, Bool(a, "move"), progress);
                     return new Dictionary<string, object> { ["imported"] = r.Imported, ["skipped"] = r.Skipped, ["failed"] = r.Failed };
                 }
+                case "checkUpdate":
+                {
+                    var rel = Updater.ForApp().Check();
+                    _update = rel;
+                    return rel == null ? null : new Dictionary<string, object> { ["version"] = rel.Version.ToString(3), ["notes"] = rel.Notes, ["bytes"] = rel.Size };
+                }
+                case "installUpdate":
+                    if (_update == null) throw new Exception("Check for updates first.");
+                    Updater.ForApp().Install(_update, progress);
+                    _host.RestartForUpdate();
+                    return null;
+                case "sendReport":
+                    BugReport.Send(BugReport.Url, Str(a, "text"), Str(a, "from"), ReportDetails(),
+                        Bool(a, "log") ? BugReport.LogTail(Log.FilePath, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)) : null);
+                    return null;
                 case "micTrack": return "https://tmp.liteclip/" + _lib.ExtractMicTrack(Str(a, "id"));
                 default: throw new Exception("Unknown command " + cmd);
             }
+        }
+
+        Updater.Release _update;
+
+        string ReportDetails()
+        {
+            var s = _host.Settings;
+            string windows = Convert.ToString(Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuild", "?"));
+            return $"LiteClip {typeof(Program).Assembly.GetName().Version.ToString(3)}, Windows build {windows}\n{_host.Status}\n" +
+                   $"{s.ClipSeconds}s, {s.Fps} fps, {(s.OutputHeight == 0 ? "native" : s.OutputHeight + "p")}, {s.BitrateMbps} Mbps, {s.Codec}, {s.Capture}, mic {s.Mic}, encoder {s.Encoder}";
         }
 
         static string Str(Dictionary<string, object> a, string k) => a.TryGetValue(k, out var v) && v != null ? Convert.ToString(v, CultureInfo.InvariantCulture) : null;
@@ -285,6 +311,7 @@ namespace LiteClip
                 ["monitors"] = monitors,
                 ["mics"] = mics,
                 ["version"] = typeof(Program).Assembly.GetName().Version.ToString(3),
+                ["canReport"] = BugReport.Available,
                 ["page"] = _startPage,
             };
         }
