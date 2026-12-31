@@ -17,7 +17,24 @@ jobs:
           dotnet-version: 8.0.x
       - name: Build and package
         shell: pwsh
+        env:
+          LITECLIP_REPORT_URL: ${{ secrets.LITECLIP_REPORT_URL }}
         run: ./scripts/package.ps1
+      - name: Test
+        shell: pwsh
+        run: |
+          dotnet build tests/LiteClip.Tests -c Release
+          if ($LASTEXITCODE) { exit 1 }
+          ./tests/LiteClip.Tests/bin/Release/net48/LiteClip.Tests.exe
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Start the app
+        shell: pwsh
+        run: |
+          $p = Start-Process dist/LiteClip/LiteClip.exe -ArgumentList "--tray" -PassThru
+          Start-Sleep 25
+          Get-Content "$env:LOCALAPPDATA/LiteClip/liteclip.log"
+          if ($p.HasExited) { throw "LiteClip closed by itself" }
+          Stop-Process -Id $p.Id
       - uses: actions/upload-artifact@v4
         with:
           name: LiteClip
@@ -28,5 +45,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $zip = Get-ChildItem dist -Filter "LiteClip-*.zip" | Select-Object -First 1
-          gh release create "${{ github.ref_name }}" $zip.FullName --title "LiteClip ${{ github.ref_name }}" --notes-file "package/READ ME FIRST.txt"
+          $zips = (Get-ChildItem dist -Filter "LiteClip-*.zip").FullName
+          $exe = (Get-Item dist/LiteClip/LiteClip.exe).VersionInfo.ProductVersion.Split('+')[0]
+          if ("v$exe" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} doesn't match app version $exe" }
+          gh release create "${{ github.ref_name }}" $zips --title "LiteClip ${{ github.ref_name }}" --notes-file "package/WHATS NEW.md"

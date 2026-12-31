@@ -12,6 +12,12 @@ namespace LiteClip
         static void Main(string[] args)
         {
             bool startInTray = Array.Exists(args, a => a.Equals("--tray", StringComparison.OrdinalIgnoreCase));
+            int upd = Array.IndexOf(args, "--after-update");
+            if (upd >= 0 && upd + 1 < args.Length && int.TryParse(args[upd + 1], out int oldPid))
+            {
+                // Started by the updater: let the old version finish closing first.
+                try { using (var p = System.Diagnostics.Process.GetProcessById(oldPid)) p.WaitForExit(20000); } catch { }
+            }
             using (var mutex = new Mutex(true, @"Local\LiteClip.SingleInstance", out bool first))
             {
                 if (!first)
@@ -27,6 +33,7 @@ namespace LiteClip
                 AppDomain.CurrentDomain.UnhandledException += (s, e) => Log.Write("Unhandled: " + e.ExceptionObject);
                 Log.Write("LiteClip starting, version " + typeof(Program).Assembly.GetName().Version);
                 ChildProcesses.KillLeftovers();
+                Updater.CleanUp(AppDomain.CurrentDomain.BaseDirectory);
                 var app = new TrayApp(startInTray);
                 var ui = SynchronizationContext.Current;
                 ThreadPool.RegisterWaitForSingleObject(showEvent, (st, to) => ui?.Post(_ => app.ShowWindow("library"), null), null, -1, false);

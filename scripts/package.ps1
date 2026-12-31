@@ -20,4 +20,13 @@ $version = (Get-Item "$dist\LiteClip.exe").VersionInfo.ProductVersion.Split('+')
 $zip = Join-Path $root "dist\LiteClip-$version.zip"
 if (Test-Path $zip) { Remove-Item $zip }
 Compress-Archive -Path $dist -DestinationPath $zip
+# Small zip for the in-app updater: everything except ffmpeg.exe, which friends already have.
+# If a version needs a newer ffmpeg, delete this file from its release and the updater uses the full zip.
+$slim = Join-Path $root "dist\slim\LiteClip"
+if (Test-Path "$root\dist\slim") { Remove-Item "$root\dist\slim" -Recurse -Force }
+New-Item -ItemType Directory -Force $slim | Out-Null
+Copy-Item "$dist\*" $slim -Recurse -Exclude ffmpeg.exe
+$updateZip = Join-Path $root "dist\LiteClip-update-$version.zip"
+if (Test-Path $updateZip) { Remove-Item $updateZip }
+Compress-Archive -Path $slim -DestinationPath $updateZip
 Write-Host "Done: $dist and $zip"

@@ -36,6 +36,10 @@ namespace LiteClip
         DateTime _startedAt;
         Timer _restartTimer;
         Timer _confirmTimer;
+        Timer _healthTimer;
+        DateTime _lastHealthCheck, _lastRecovery = DateTime.MinValue;
+        Stopwatch _runClock;
+        DateTime _runStartUtc;
         static string BufferRoot => Path.Combine(Settings.LocalDir, "buffer");
         string _bufferDir = Path.Combine(BufferRoot, "run");
 
@@ -50,7 +54,44 @@ namespace LiteClip
                 _quickFailures = 0;
                 _useDdaFallback = false;
                 StartProcess();
+                _lastHealthCheck = DateTime.UtcNow;
+                _healthTimer?.Dispose();
+                _healthTimer = new Timer(_ => CheckForSleep(), null, HealthIntervalMs, HealthIntervalMs);
             }
+        }
+
+        const int HealthIntervalMs = 5000;
+
+        /// <summary>
+        /// A 5-second timer that fires much later than that means the PC was asleep. Sleep ends the audio
+        /// stream and shifts the system clock, so capture has to start fresh.
+        /// </summary>
+        void CheckForSleep()
+        {
+            var now = DateTime.UtcNow;
+            var gap = now - _lastHealthCheck;
+            _lastHealthCheck = now;
+            if (gap.TotalMilliseconds > HealthIntervalMs + 15000) Recover($"PC was asleep for {gap.TotalMinutes:0.0} min");
+        }
+
+        /// <summary>Restarts capture shortly, unless a restart is already on its way.</summary>
+        void Recover(string why)
+        {
+            // Off this thread: it may be an audio thread, which the restart waits for.
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                lock (_lock)
+                {
+                    if (!_wantRunning || _proc == null) return;
+                    // Two causes for one sleep arrive close together. A device that keeps failing is retried slowly.
+                    bool recent = (DateTime.UtcNow - _lastRecovery).TotalSeconds < 60;
+                    _lastRecovery = DateTime.UtcNow;
+                    Log.Write($"Restarting capture: {why}");
+                    KillProcess();
+                    SetStatus("Restarting capture...");
+                    ScheduleRestart(recent ? 30000 : 2000);
+                }
+            });
         }
 
         public void Stop()
@@ -60,6 +101,7 @@ namespace LiteClip
                 _wantRunning = false;
                 _restartTimer?.Dispose(); _restartTimer = null;
                 _confirmTimer?.Dispose(); _confirmTimer = null;
+                _healthTimer?.Dispose(); _healthTimer = null;
                 KillProcess();
                 SetStatus("Paused");
             }
@@ -114,6 +156,15 @@ namespace LiteClip
                     try { _mic = new AudioFeed("mic", false, _settings.MicDeviceId); _mic.Open(); }
                     catch (Exception ex) { Log.Write("Microphone unavailable: " + ex.Message); _mic?.Dispose(); _mic = null; }
                 }
+
+                foreach (var feed in new[] { _system, _mic })
+                {
+                    if (feed == null) continue;
+                    var f = feed;
+                    f.Failed += why => { if (f == _system || f == _mic) Recover($"{f.Name} audio {why}"); };
+                }
+                _runClock = clock;
+                _runStartUtc = DateTime.UtcNow - clock.Elapsed;
 
                 string args = BuildArgs(t0Micros);
                 Log.Write("ffmpeg " + args);
@@ -194,9 +245,6 @@ namespace LiteClip
         int EffectiveHeight =>
             _encoder == EncoderChoice.Cpu && (_settings.OutputHeight <= 0 || _settings.OutputHeight > 1080) ? 1080 : _settings.OutputHeight;
 
-        static long _skew;
-        static DateTime _skewMeasured = DateTime.MinValue;
-
         /// <summary>
         /// Measures (ffmpeg's RTCTIME) minus (.NET's UtcNow) in microseconds by having ffmpeg print the
         /// wall-clock time of frames produced in real time. Line delivery only adds latency, so the
@@ -204,7 +252,6 @@ namespace LiteClip
         /// </summary>
         static long ClockSkewMicros()
         {
-            if ((DateTime.UtcNow - _skewMeasured).TotalMinutes < 30) return _skew;
             long best = long.MinValue;
             int samples = 0;
             try
@@ -238,12 +285,11 @@ namespace LiteClip
             catch (Exception ex) { Log.Write("Clock check failed: " + ex.Message); }
             if (samples >= 3)
             {
-                _skew = best;
-                _skewMeasured = DateTime.UtcNow;
                 Log.Write($"ffmpeg clock offset: {best / 1000.0:0.0} ms ({samples} samples)");
+                return best;
             }
-            else Log.Write("ffmpeg clock offset: couldn't measure, assuming 0");
-            return _skew;
+            Log.Write("ffmpeg clock offset: couldn't measure, assuming 0");
+            return 0;
         }
 
         static long UnixMicrosNow() =>
@@ -282,11 +328,13 @@ namespace LiteClip
             }
             string tail = Encoders.CaptureFilterTail(_encoder);
             if (_encoder == EncoderChoice.Cpu && !UseWgc && TargetSize().HasValue) tail += $",scale=-2:{TargetSize().Value.h}";
-            // Stamp frames with wall-clock time relative to t0 so they line up with the audio pipes,
-            // then resample to constant frame rate.
+            // Read the wall clock once, on the first frame, to line video up with the audio pipes. After that
+            // follow the capture source's own timestamps, which run on the same steady clock (QPC) as the audio.
+            // Stamping every frame with the wall clock made clips stutter: when Windows corrects the time (after
+            // sleep, for example), video gets ahead of audio and ffmpeg holds capture back until audio catches up.
             var graph = new List<string>
             {
-                $"{src},settb=1/1000000,setpts=RTCTIME-{t0},fps={s.Fps}{tail}[v]"
+                $"{src},settb=1/1000000,setpts={VideoClock(t0)},fps={s.Fps}{tail}[v]"
             };
 
             string aSys = null, aMic = null;
@@ -327,6 +375,8 @@ namespace LiteClip
             a.Append($"\"{Path.Combine(_bufferDir, "seg%04d.ts")}\"");
             return a.ToString();
         }
+
+        public static string VideoClock(long t0) => $"PTS-STARTPTS+if(N\\,ld(0)\\,st(0\\,RTCTIME-{t0}))";
 
         (int w, int h)? TargetSize()
         {
@@ -450,6 +500,9 @@ namespace LiteClip
                     .Select(f => f.FullName).ToList();
             }
             if (files.Count == 0) throw new InvalidOperationException("Nothing recorded yet.");
+            var clock = _runClock;
+            if (clock != null)
+                Log.Write($"Saving: capture has run {clock.Elapsed.TotalHours:0.0} h, system clock moved {(DateTime.UtcNow - _runStartUtc - clock.Elapsed).TotalMilliseconds:0} ms since it started");
 
             int need = (int)Math.Ceiling(s.ClipSeconds / SegmentSeconds) + 1;
             if (files.Count > need) files = files.Skip(files.Count - need).ToList();

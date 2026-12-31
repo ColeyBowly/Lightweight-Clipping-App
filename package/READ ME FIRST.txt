@@ -20,6 +20,10 @@ USING IT
   favorite clips there, and drag them straight into Discord.
 - Settings (in the window) let you change the hotkey, clip length, quality,
   microphone and more. The microphone is OFF until you turn it on.
+- When a new version is out, an "Update" button appears at the bottom left. Click
+  it and LiteClip downloads the update and restarts. No new zip needed.
+- "Report a bug" (bottom left, if your copy has it) sends a message straight to
+  the person who makes LiteClip.
 - "Import from Medal" (top of the library) copies or moves your Medal clips in.
 
 WHAT IT NEEDS
