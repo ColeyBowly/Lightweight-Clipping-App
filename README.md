@@ -64,7 +64,7 @@ Send the whole `LiteClip` folder as a zip (`scripts/package.ps1` makes `dist\Lit
 
 LiteClip asks GitHub for the latest release each time its window opens, and shows an **Update** button if there's a newer one (also under Settings > General). Clicking it downloads `LiteClip-update-<version>.zip`, checks its SHA-256 against GitHub's, swaps the files and restarts. If anything goes wrong, the old files are put back. Friends' copies can only see releases while this repo is public.
 
-To publish a version: raise `<Version>` in `src/LiteClip/LiteClip.csproj`, edit `package/WHATS NEW.md`, merge to `main`, then push a matching tag such as `v0.4.0`. GitHub Actions builds and publishes it.
+To publish a version: raise `<Version>` in `src/LiteClip/LiteClip.csproj`, edit `package/WHATS NEW.md`, merge to `main`, then make a release on GitHub (Releases > Draft a new release) with a matching new tag such as `v0.4.0`. GitHub Actions builds the zips and adds them a few minutes later.
 
 ## Bug reports
 
