@@ -20,6 +20,16 @@ jobs:
         env:
           LITECLIP_REPORT_URL: ${{ secrets.LITECLIP_REPORT_URL }}
         run: ./scripts/package.ps1
+      - name: Check the bug report link
+        # Reads the webhook without posting anything. Never prints the link.
+        shell: pwsh
+        env:
+          URL: ${{ secrets.LITECLIP_REPORT_URL }}
+        run: |
+          if (-not $env:URL) { Write-Host "::warning::LITECLIP_REPORT_URL isn't set, so this build has no Report a bug button"; exit 0 }
+          if ($env:URL -notmatch '^https://(\w+\.)?discord(app)?\.com/api/webhooks/\d+/[\w-]+$') { throw "LITECLIP_REPORT_URL isn't a Discord webhook link" }
+          try { Invoke-RestMethod $env:URL | Out-Null } catch { throw "Discord doesn't accept the webhook link (HTTP $([int]$_.Exception.Response.StatusCode))" }
+          Write-Host "Bug report link works"
       - name: Test
         shell: pwsh
         run: |
