@@ -26,6 +26,7 @@ jobs:
         env:
           URL: ${{ secrets.LITECLIP_REPORT_URL }}
         run: |
+          if (-not $env:URL -and $env:GITHUB_REF -like 'refs/tags/*') { throw "LITECLIP_REPORT_URL isn't set, so this release would have no Report a bug button" }
           if (-not $env:URL) { Write-Host "::warning::LITECLIP_REPORT_URL isn't set, so this build has no Report a bug button"; exit 0 }
           if ($env:URL -notmatch '^https://(\w+\.)?discord(app)?\.com/api/webhooks/\d+/[\w-]+$') { throw "LITECLIP_REPORT_URL isn't a Discord webhook link" }
           try { Invoke-RestMethod $env:URL | Out-Null } catch { throw "Discord doesn't accept the webhook link (HTTP $([int]$_.Exception.Response.StatusCode))" }
@@ -58,4 +59,13 @@ jobs:
           $zips = (Get-ChildItem dist -Filter "LiteClip-*.zip").FullName
           $exe = (Get-Item dist/LiteClip/LiteClip.exe).VersionInfo.ProductVersion.Split('+')[0]
           if ("v$exe" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} doesn't match app version $exe" }
-          gh release create "${{ github.ref_name }}" $zips --title "LiteClip ${{ github.ref_name }}" --notes-file "package/WHATS NEW.md"
+          # The release already exists when the tag was made on GitHub's "Draft a new release" page.
+          $tag = "${{ github.ref_name }}"
+          $exists = (gh release list --limit 100 --json tagName --jq '.[].tagName') -contains $tag
+          if ($exists) {
+            gh release upload $tag $zips --clobber
+            if ($LASTEXITCODE) { exit 1 }
+            gh release edit $tag --title "LiteClip $tag" --notes-file "package/WHATS NEW.md"
+          } else {
+            gh release create $tag $zips --title "LiteClip $tag" --notes-file "package/WHATS NEW.md"
+          }
